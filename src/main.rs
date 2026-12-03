@@ -1000,9 +1000,12 @@ impl App {
             self.launcher = None; // Release home render resources before the next capture.
             if self.is_preview && self.overlay_window.is_some() {
                 // Keep the hidden editor and its annotations until a new snip
-                // arrives, so a cancelled picker brings them back. Only its
-                // render cache is freed for the selection.
+                // arrives, so a cancelled picker brings them back. Its render
+                // caches are freed for the selection; a restored editor sets
+                // needs_redraw and rebuilds them on its first frame.
                 self.editor_ui.release_frame_cache();
+                self.preview_frame = None;
+                self.preview_renderer = Default::default();
                 self.editor_ui.cancel_new_capture();
                 self.editor_pointer_down = false;
                 self.editor_view.end_pan();
@@ -1487,11 +1490,8 @@ impl App {
                         message: "Copy stopped unexpectedly. Image kept; retry Copy.".into(),
                     },
                 );
-                let pixels = if to_flatten.is_empty() {
-                    pixels
-                } else {
-                    export::flatten_annotations(&pixels, w, h, &to_flatten)
-                };
+                // Frees the unflattened crop before the clipboard encode.
+                let pixels = export::flatten_annotations_owned(pixels, w, h, &to_flatten);
                 let (succeeded, message) =
                     match export::copy_with_ticket_sequence(ticket, &pixels, w, h) {
                         Ok(Some(sequence)) => {
@@ -1602,11 +1602,8 @@ impl App {
             let revision = self.image_revision;
             let proxy = self.proxy.clone();
             snipping_tool_ul::background::spawn(move || {
-                let pixels = if annotations.is_empty() {
-                    pixels
-                } else {
-                    export::flatten_annotations(&pixels, w, h, &annotations)
-                };
+                // Frees the unflattened crop before the file encode.
+                let pixels = export::flatten_annotations_owned(pixels, w, h, &annotations);
                 let (succeeded, message) = match export::save_image_to_path(pixels, w, h, &path) {
                     Ok(()) => {
                         // Copy saved file to history instead of re-encoding
@@ -4831,13 +4828,7 @@ impl App {
             return;
         }
         self.idle_trimmed = true;
-        #[cfg(target_os = "windows")]
-        unsafe {
-            use windows::Win32::System::{
-                ProcessStatus::EmptyWorkingSet, Threading::GetCurrentProcess,
-            };
-            let _ = EmptyWorkingSet(GetCurrentProcess());
-        }
+        snipping_tool_ul::background::trim_idle_memory();
     }
 }
 

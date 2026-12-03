@@ -19,13 +19,14 @@ const BLOCK: u32 = 128;
 /// A fontdue font that outlines only the characters UL actually draws.
 ///
 /// fontdue precomputes geometry for every glyph in the character map when it
-/// parses a font. This keeps the original bytes and
-/// hands fontdue a copy whose character map lists only the blocks seen so far.
+/// parses a font. This keeps the original bytes (or, for a system font file,
+/// its path) and hands fontdue a copy whose character map lists only the
+/// blocks seen so far.
 /// Glyph outlines and every other table are untouched, and the character map
 /// is resolved exactly as fontdue resolves it, so metrics and coverage are
 /// bit-identical to a full parse.
 pub struct LazyFont {
-    data: Cow<'static, [u8]>,
+    source: Source,
     /// Final code point to glyph mapping, sorted by code point.
     map: Vec<(u32, u16)>,
     loaded: RwLock<Loaded>,
@@ -35,18 +36,65 @@ struct Loaded {
     blocks: BTreeSet<u32>,
 }
 
+enum Source {
+    Bytes(Cow<'static, [u8]>),
+    /// A system font of 2 to 20 MB is read again only when text needs a new
+    /// block, instead of keeping its bytes for the rest of the session.
+    File {
+        path: std::path::PathBuf,
+        len: usize,
+    },
+}
+
+impl Source {
+    fn bytes(&self) -> Option<Cow<'_, [u8]>> {
+        match self {
+            Self::Bytes(data) => Some(Cow::Borrowed(data)),
+            // A file that changed size no longer matches the character map.
+            Self::File { path, len } => std::fs::read(path)
+                .ok()
+                .filter(|data| data.len() == *len)
+                .map(Cow::Owned),
+        }
+    }
+}
+
 impl LazyFont {
     /// Parses `data` and preloads Basic Latin and Latin-1.
     pub fn new(data: impl Into<Cow<'static, [u8]>>) -> Option<Self> {
         let data = data.into();
-        let map = char_map(&data)?;
-        let blocks: BTreeSet<u32> = [0, 1].into();
-        let font = Arc::new(build(&data, &map, &blocks)?);
+        let (map, loaded) = parse(&data, "")?;
         Some(Self {
-            data,
+            source: Source::Bytes(data),
             map,
-            loaded: RwLock::new(Loaded { font, blocks }),
+            loaded,
         })
+    }
+
+    /// Reads a font file and keeps only its character map and the blocks
+    /// loaded so far; the file is read again when a new block is needed.
+    /// The blocks `text` needs load now, so first use reads the file once.
+    pub fn from_file(path: impl Into<std::path::PathBuf>, text: &str) -> Option<Self> {
+        let path = path.into();
+        let data = std::fs::read(&path).ok()?;
+        let (map, loaded) = parse(&data, text)?;
+        Some(Self {
+            source: Source::File {
+                path,
+                len: data.len(),
+            },
+            map,
+            loaded,
+        })
+    }
+
+    /// Heap bytes of font file data this font keeps between loads.
+    #[doc(hidden)]
+    pub fn retained_source_bytes(&self) -> usize {
+        match &self.source {
+            Source::Bytes(Cow::Owned(data)) => data.len(),
+            Source::Bytes(Cow::Borrowed(_)) | Source::File { .. } => 0,
+        }
     }
 
     fn mapped(&self, cp: u32) -> bool {
@@ -73,9 +121,19 @@ impl LazyFont {
         if !add.is_empty() {
             let mut blocks = loaded.blocks.clone();
             blocks.extend(add);
-            if let Some(font) = build(&self.data, &self.map, &blocks) {
-                loaded.font = Arc::new(font);
-                loaded.blocks = blocks;
+            match self.source.bytes() {
+                Some(data) => {
+                    if let Some(font) = build(&data, &self.map, &blocks) {
+                        loaded.font = Arc::new(font);
+                        loaded.blocks = blocks;
+                    }
+                }
+                None => {
+                    // The file vanished or changed: draw these characters
+                    // as missing instead of reading it again every frame.
+                    tracing::debug!("Fallback font could not be read again");
+                    loaded.blocks = blocks;
+                }
             }
         }
         loaded.font.clone()
@@ -92,6 +150,24 @@ impl LazyFont {
     pub fn horizontal_line_metrics(&self, px: f32) -> Option<fontdue::LineMetrics> {
         self.for_text("").horizontal_line_metrics(px)
     }
+}
+
+/// A font's (character, glyph) map and its loaded glyph blocks.
+type Parsed = (Vec<(u32, u16)>, RwLock<Loaded>);
+
+/// The character map, plus Basic Latin, Latin-1 and the blocks of `text`
+/// already loaded.
+fn parse(data: &[u8], text: &str) -> Option<Parsed> {
+    let map = char_map(data)?;
+    let mut blocks: BTreeSet<u32> = [0, 1].into();
+    blocks.extend(
+        text.chars()
+            .map(|ch| ch as u32)
+            .filter(|cp| map.binary_search_by_key(cp, |&(c, _)| c).is_ok())
+            .map(|cp| cp / BLOCK),
+    );
+    let font = Arc::new(build(data, &map, &blocks)?);
+    Some((map, RwLock::new(Loaded { font, blocks })))
 }
 
 /// Resolve the character map the way `fontdue::Font::from_bytes` does: every
@@ -186,10 +262,11 @@ impl Fallback {
         }
     }
 
-    fn get(&self) -> Option<&LazyFont> {
+    /// Loads the font on first use, with the blocks `text` needs.
+    fn get(&self, text: &str) -> Option<&LazyFont> {
         self.font
             .get_or_init(|| {
-                let font = std::fs::read(&self.path).ok().and_then(LazyFont::new);
+                let font = LazyFont::from_file(&self.path, text);
                 if font.is_none() {
                     tracing::debug!("Fallback font unavailable: {}", self.path.display());
                 }
@@ -283,7 +360,10 @@ pub fn text_fonts_from(text: &str, fallbacks: &'static [Fallback]) -> TextFonts 
         if missing.is_empty() {
             break;
         }
-        let Some(lazy) = fallback.get() else { continue };
+        let wanted: String = missing.iter().collect();
+        let Some(lazy) = fallback.get(&wanted) else {
+            continue;
+        };
         let (mine, rest): (Vec<char>, Vec<char>) =
             missing.iter().partition(|ch| lazy.mapped(**ch as u32));
         if !mine.is_empty() {

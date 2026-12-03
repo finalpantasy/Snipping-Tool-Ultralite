@@ -877,7 +877,9 @@ impl SettingsWindow {
             crate::launcher::style_window(&self.window);
             self.styled = Some(mode);
         }
-        let _ = self.surface.present(frame);
+        // draw starts with a full glass_fill, so the frame is swizzled in
+        // place instead of kept as a second full-size BGRA copy.
+        let _ = self.surface.present_consumed(frame);
     }
 }
 

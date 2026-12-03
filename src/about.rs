@@ -188,7 +188,9 @@ impl AboutWindow {
             close_rect().contains(self.pointer),
             support_rect().contains(self.pointer),
         );
-        self.surface.present(&self.frame)
+        // draw starts with a full glass_fill, so the frame is swizzled in
+        // place instead of kept as a second full-size BGRA copy.
+        self.surface.present_consumed(&mut self.frame)
     }
 
     /// Returns true only when this dialog should close; never exits the app.

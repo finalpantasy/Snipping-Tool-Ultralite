@@ -7,6 +7,22 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 /// Input and output are straight (non-premultiplied) RGBA8 pixels.
 /// Internally converts to premultiplied alpha for tiny-skia rendering,
 /// then converts back to straight alpha for the output.
+/// `flatten_annotations` for a worker that owns the source: the source is
+/// freed as soon as the flattened copy exists, so the encode that follows
+/// never holds both full-size images. Without annotations the source is
+/// returned as is.
+pub fn flatten_annotations_owned(
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    annotations: &[Annotation],
+) -> Vec<u8> {
+    if annotations.is_empty() {
+        return pixels;
+    }
+    flatten_annotations(&pixels, width, height, annotations)
+}
+
 pub fn flatten_annotations(
     pixels: &[u8],
     width: u32,
