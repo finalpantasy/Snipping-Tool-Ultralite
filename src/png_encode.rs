@@ -31,6 +31,14 @@ const MAX_STRIPS: usize = 16;
 /// `PngEncoder::new_with_quality(Fast, Adaptive)`, on several threads when
 /// the image is large enough to benefit.
 pub fn encode_rgba_fast(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    // The strip path indexes rows directly; reject a mismatched buffer here
+    // the way the image encoder does, instead of panicking on a worker.
+    if (pixels.len() as u64) != u64::from(width) * u64::from(height) * 4 {
+        return Err(format!(
+            "PNG input is {} bytes, expected {width} x {height} RGBA",
+            pixels.len()
+        ));
+    }
     let strips = strip_count(width, height, pixels.len());
     if strips <= 1 {
         return encode_rgba_serial(pixels, width, height);
@@ -117,8 +125,9 @@ pub fn encode_rgba_strips(pixels: &[u8], width: u32, height: u32, strips: usize)
     bits.out.extend_from_slice(&HEADER[..53]);
     bits.write_bits(u64::from(HEADER[53]), 5);
     let mut adler = 1u32;
-    for strip in &coded {
-        bits.append(strip);
+    // Consume the strips so each one is freed as soon as it is merged.
+    for strip in coded {
+        bits.append(&strip);
         adler = adler32_combine(adler, strip.adler, strip.stream_len as u64);
     }
     bits.write_bits(u64::from(HUFFMAN_CODES[256]), HUFFMAN_LENGTHS[256]);
@@ -143,7 +152,9 @@ struct StripBits {
 
 fn code_strip(pixels: &[u8], row: usize, first: usize, end: usize) -> StripBits {
     let raw = &pixels[first * row..end * row];
-    let mut bits = BitWriter::with_capacity(raw.len() / 3 + 64);
+    // Screenshots deflate about 10:1; reserving a third of the raw size per
+    // strip doubled the encode's peak memory. The buffer grows if needed.
+    let mut bits = BitWriter::with_capacity(raw.len() / 16 + 64);
     let mut adler = simd_adler32::Adler32::new();
     let zero = vec![0u8; row];
     let mut prev: &[u8] = if first == 0 {
@@ -396,7 +407,7 @@ impl BitWriter {
 
     /// Pad to a byte boundary and return the bytes.
     fn finish(mut self) -> Vec<u8> {
-        if self.nbits % 8 != 0 {
+        if !self.nbits.is_multiple_of(8) {
             self.write_bits(0, 8 - self.nbits % 8);
         }
         let bytes = self.nbits as usize / 8;
@@ -632,6 +643,18 @@ mod tests {
             .unwrap()
             .into_rgba8();
         assert_eq!(decoded.as_raw(), pixels, "{w}x{h} image decode");
+    }
+
+    #[test]
+    fn a_mismatched_buffer_is_an_error_not_a_panic() {
+        // Large enough for the strip path, one pixel short or long.
+        let (w, h) = (1024, 1024);
+        let px = screenshot(w, h);
+        assert!(encode_rgba_fast(&px[4..], w, h).is_err());
+        let mut long = px.clone();
+        long.extend_from_slice(&[0; 4]);
+        assert!(encode_rgba_fast(&long, w, h).is_err());
+        assert!(encode_rgba_fast(&px, w, h).is_ok());
     }
 
     #[test]

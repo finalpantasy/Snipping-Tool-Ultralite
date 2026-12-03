@@ -2347,16 +2347,10 @@ fn hitzone_to_cursor(zone: HitZone, overlay: &OverlayState) -> CursorIcon {
     }
 }
 
-/// Encode RGBA pixels to PNG bytes.
+/// Encode RGBA pixels to PNG bytes for upload, on several threads for large
+/// images; the bytes equal the `image` crate's default PNG encode.
 fn encode_png(pixels: Vec<u8>, w: u32, h: u32) -> Result<Vec<u8>, String> {
-    let img = image::RgbaImage::from_raw(w, h, pixels).ok_or("invalid image data")?;
-    let mut png_bytes = Vec::new();
-    img.write_to(
-        &mut std::io::Cursor::new(&mut png_bytes),
-        image::ImageFormat::Png,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(png_bytes)
+    snipping_tool_ul::png_encode::encode_rgba_fast(&pixels, w, h)
 }
 
 /// Sends a worker's result exactly once, or a failure if the worker unwinds
