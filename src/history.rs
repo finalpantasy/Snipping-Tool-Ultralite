@@ -1,4 +1,3 @@
-use image::ImageEncoder;
 use std::{
     io::{BufWriter, Write},
     path::PathBuf,
@@ -171,13 +170,8 @@ fn save_pixels_locked(pixels: &[u8], width: u32, height: u32) -> Result<PathBuf,
     let (path, temp, file) = reserve_path(&dir, "png")?;
     let result = (|| {
         let mut out = BufWriter::new(file);
-        image::codecs::png::PngEncoder::new_with_quality(
-            &mut out,
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Adaptive,
-        )
-        .write_image(pixels, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
+        // The clipboard's encoder: History Copy can publish these bytes as is.
+        crate::png_encode::write_rgba_fast(&mut out, pixels, width, height)?;
         out.flush().map_err(|e| e.to_string())
     })();
     let path = publish_file(path, temp, result)?;
