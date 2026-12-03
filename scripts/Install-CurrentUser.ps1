@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Executable=(Join-Path $PSScriptRoot '..\snipping-tool-ul.exe'),
-    [string]$Version='0.3.29',
+    [string]$Version='0.3.30',
     [string]$NoticeFolder='',
     [switch]$ReplaceWindowsSnippingTool,
     [switch]$Apply,

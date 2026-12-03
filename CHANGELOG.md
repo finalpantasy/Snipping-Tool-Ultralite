@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.30 preview
+
+- The picker opens faster: its first frame takes 36 ms instead of 66 ms on a 4K screen.
+- **Copy** in History takes 56 ms instead of 250 ms for a 4K snip. It puts the saved PNG on the clipboard as is instead of encoding the image again.
+- Uploading a large snip starts sooner: the check on a 24 MB request takes 17 ms instead of 345 ms.
+- Text recognition prepares a 4K snip in 7 ms instead of 12 ms.
+- Dragging in the editor draws each frame in 4.8 ms instead of 6.3 ms on a 1080p snip.
+- The app is 583 KB smaller because the icons no longer need an SVG parser. They look the same, and each new snip's toolbar draws in half the time.
+
 ## 0.3.29 preview
 
 - **Linux and macOS builds (preview).** Linux needs an X11 session; Wayland is not supported yet. The macOS build is experimental and unsigned, and it asks for Screen Recording permission on first use. Both were tested only on GitHub's build machines, where the automated tests pass and a full-screen capture saves a correct PNG. Nobody has used the editor on a real Linux or Mac desktop yet, so please report what you find.
