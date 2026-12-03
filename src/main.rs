@@ -5040,7 +5040,9 @@ fn main() {
     capture::initialize_dpi();
     // Logs go to stderr so `--version`, `--help` and CLI output on stdout
     // stay clean when redirected.
-    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
     tracing::info!("Snipping Tool UL starting");
 
     // Set Windows Application User Model ID so toast notifications display
@@ -5060,8 +5062,8 @@ fn main() {
         #[cfg(target_os = "windows")]
         {
             use windows::Win32::System::Console::{
-                AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS,
-                STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+                AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+                STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
             };
             // A parent that redirected our output to a file or pipe handed us
             // those handles. Attaching to its console replaces them with the

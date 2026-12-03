@@ -49,7 +49,10 @@ fn help_reaches_a_redirected_stdout() {
     assert_eq!(code, 0);
     assert!(stdout.contains("Usage:"), "stdout was: {stdout:?}");
     assert!(stdout.contains("capture"), "stdout was: {stdout:?}");
-    assert!(!stdout.contains("INFO"), "a log line reached stdout: {stdout:?}");
+    assert!(
+        !stdout.contains("INFO"),
+        "a log line reached stdout: {stdout:?}"
+    );
 }
 
 #[test]
