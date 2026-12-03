@@ -42,6 +42,15 @@ fn register_escape() -> Option<(
     }
 }
 
+/// A left-button press on the countdown cancels the timer, which is the only
+/// cancel gesture left when another app owns Escape.
+pub fn is_cancel_click(
+    state: winit::event::ElementState,
+    button: winit::event::MouseButton,
+) -> bool {
+    state == winit::event::ElementState::Pressed && button == winit::event::MouseButton::Left
+}
+
 impl Drop for Countdown {
     fn drop(&mut self) {
         if let Some((manager, key)) = self.escape.take() {

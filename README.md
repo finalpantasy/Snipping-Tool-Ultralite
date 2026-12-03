@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/finalpantasy/Snipping-Tool-Ultralite/releases/download/v0.3.28-preview/Snipping-Tool-UL-0.3.28-Windows-x64.zip"><b>Download for Windows</b></a>
+  <a href="https://github.com/finalpantasy/Snipping-Tool-Ultralite/releases/download/v0.3.29-preview/Snipping-Tool-UL-0.3.29-Windows-x64.zip"><b>Download for Windows</b></a>
   &nbsp;·&nbsp; <a href="docs/USAGE.md">User guide</a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">What's new</a>
 </p>
@@ -66,13 +66,15 @@ Flameshot asks which monitor to use before every snip on a PC with more than one
 
 ## Get started in 30 seconds
 
-1. [Download the ZIP](https://github.com/finalpantasy/Snipping-Tool-Ultralite/releases/download/v0.3.28-preview/Snipping-Tool-UL-0.3.28-Windows-x64.zip) and unzip it anywhere.
+1. [Download the ZIP](https://github.com/finalpantasy/Snipping-Tool-Ultralite/releases/download/v0.3.29-preview/Snipping-Tool-UL-0.3.29-Windows-x64.zip) and unzip it anywhere.
 2. Double-click `snipping-tool-ul.exe`.
 3. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, drag over what you want, and paste.
 
 That's it. Nothing is installed. To close it completely, use **Options > Quit Snipping Tool UL**.
 
 **Want it in your Start menu?** Open **Settings > Windows > Use as my Snipping Tool**. There's an optional box to replace Microsoft's Snipping Tool; ticking it **uninstalls Microsoft's version** for your account. You can get it back any time from the [Microsoft Store](https://apps.microsoft.com/detail/9mz95kl8mr0l). <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> is not changed to open UL.
+
+**Linux and macOS (preview).** Each [release](https://github.com/finalpantasy/Snipping-Tool-Ultralite/releases) also has a Linux x64 build (X11 only; Wayland is not supported yet) and an experimental macOS build for Apple Silicon and Intel. They pass the automated tests and a real screen capture on GitHub's build machines, but nobody has used them on a real Linux or Mac desktop yet. Install steps are in the release notes.
 
 ## Privacy
 
@@ -113,7 +115,7 @@ cargo test --locked
 
 ## Status
 
-0.3.28 is a preview release. Not yet verified: monitors with mixed scaling, live uploads to every host, and memory use over very long sessions. [Release checks](docs/VERIFICATION-0.3.28.md)
+0.3.29 is a preview release. Not yet verified: monitors with mixed scaling, live uploads to every host, and memory use over very long sessions. [Release checks](docs/VERIFICATION-0.3.29.md)
 
 Found a bug? [Open an issue](https://github.com/finalpantasy/Snipping-Tool-Ultralite/issues) with your Windows version, display scaling and the steps that cause it.
 

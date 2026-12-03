@@ -36,6 +36,11 @@ fn annotation_bytes(annotations: &[Annotation]) -> usize {
             })
         })
 }
+/// True when every pixel has alpha 255. A capture always is, so the scan
+/// runs to the end; a branch-free fold is cheaper than an early-exit `all`.
+fn all_opaque(pixels: &[u8]) -> bool {
+    pixels.chunks_exact(4).fold(255u8, |alpha, p| alpha & p[3]) == 255
+}
 fn blit_canvas(canvas: &Pixmap, frame: &mut Pixmap, origin: (u32, u32)) {
     let (w, h) = (canvas.width(), canvas.height());
     let fw = frame.width();
@@ -552,7 +557,7 @@ impl PreviewRenderer {
             let opaque = match self.source_format {
                 Some((ptr, sw, sh, opaque)) if (ptr, sw, sh) == source_id => opaque,
                 _ => {
-                    let opaque = screen.pixels.chunks_exact(4).all(|p| p[3] == 255);
+                    let opaque = all_opaque(&screen.pixels);
                     self.source_format = Some((source_id.0, source_id.1, source_id.2, opaque));
                     opaque
                 }
@@ -969,6 +974,28 @@ mod speed_tests {
     use super::*;
     include!("../tests/support/pixelation_reference.rs");
     include!("../tests/support/pixelation_draw_before_20261013.rs");
+
+    #[test]
+    fn opacity_scan_finds_any_translucent_pixel() {
+        let mut pixels = vec![255u8; 4 * 1001];
+        assert!(all_opaque(&pixels));
+        assert!(all_opaque(&[]));
+        for index in [3, 4 * 500 + 3, 4 * 1000 + 3] {
+            for alpha in [0, 1, 128, 254] {
+                pixels[index] = alpha;
+                assert!(!all_opaque(&pixels), "alpha {alpha} at byte {index}");
+                assert_eq!(
+                    all_opaque(&pixels),
+                    pixels.chunks_exact(4).all(|p| p[3] == 255)
+                );
+            }
+            pixels[index] = 255;
+        }
+        // Color channels never count as alpha.
+        pixels[0] = 0;
+        pixels[4 * 1000 + 2] = 7;
+        assert!(all_opaque(&pixels));
+    }
 
     #[test]
     fn pixelation_scanline_copy_preserves_transparency_and_partial_edges() {

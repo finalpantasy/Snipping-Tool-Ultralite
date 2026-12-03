@@ -1,0 +1,72 @@
+name: Release packages
+# Builds the Linux and macOS packages on GitHub's runners and attaches them to
+# the release that triggered the run. The Windows ZIP is built and attached by
+# hand with scripts/Build-Portable.ps1.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  linux:
+    # 22.04 keeps the binary compatible with older glibc versions.
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev libxcb1-dev libxkbcommon-dev xvfb
+      - run: cargo build --release --locked --bins
+      - name: Capture smoke test
+        run: |
+          xvfb-run -a -s "-screen 0 1280x720x24" ./target/release/snipping-tool-ul capture --save "$PWD/smoke-linux.png"
+          python3 -c "import struct,sys; d=open('smoke-linux.png','rb').read(24); assert d[:8]==b'\x89PNG\r\n\x1a\n'; w,h=struct.unpack('>II',d[16:24]); print('captured',w,'x',h); sys.exit(0 if (w,h)==(1280,720) else 1)"
+      - name: Package and upload
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          NAME="Snipping-Tool-UL-${VER}-Linux-x64"
+          mkdir "$NAME"
+          strip -o "$NAME/snipping-tool-ul" target/release/snipping-tool-ul
+          cp LICENSE README.md THIRD_PARTY_NOTICES.md "$NAME/"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          cat "$NAME.tar.gz.sha256"
+          gh release upload "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" --clobber -R "$GITHUB_REPOSITORY"
+
+  macos:
+    runs-on: macos-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: cargo build --release --locked --bins --target aarch64-apple-darwin
+      - run: cargo build --release --locked --bins --target x86_64-apple-darwin
+      - name: Package and upload
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          NAME="Snipping-Tool-UL-${VER}-macOS-universal"
+          mkdir "$NAME"
+          lipo -create -output "$NAME/snipping-tool-ul" target/aarch64-apple-darwin/release/snipping-tool-ul target/x86_64-apple-darwin/release/snipping-tool-ul
+          lipo -info "$NAME/snipping-tool-ul"
+          strip -x "$NAME/snipping-tool-ul"
+          # Apple Silicon refuses unsigned code; strip drops the linker's ad-hoc signature.
+          codesign --force --sign - "$NAME/snipping-tool-ul"
+          codesign --verify --verbose "$NAME/snipping-tool-ul"
+          "$NAME/snipping-tool-ul" --version
+          cp LICENSE README.md THIRD_PARTY_NOTICES.md "$NAME/"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          cat "$NAME.tar.gz.sha256"
+          gh release upload "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" --clobber -R "$GITHUB_REPOSITORY"

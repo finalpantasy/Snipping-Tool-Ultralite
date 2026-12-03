@@ -1238,6 +1238,17 @@ pub fn annotation_resize_bounds(annotation: &Annotation) -> Option<(f32, f32, f3
             (start.x - end.x).abs(),
             (start.y - end.y).abs(),
         )),
+        Annotation::Pencil { points, .. } => {
+            let first = points.first()?;
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.x, first.y, first.x, first.y);
+            for p in points {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            }
+            Some((min_x, min_y, max_x - min_x, max_y - min_y))
+        }
         other => annotation_bounding_box(other),
     }
 }

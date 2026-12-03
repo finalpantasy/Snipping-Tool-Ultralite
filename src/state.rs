@@ -57,6 +57,9 @@ pub struct OverlayState {
     /// restores it) instead of a Delete + Add pair.
     pub text_edit_origin: Option<(usize, Annotation)>,
     pub current_color: Color,
+    /// The drawing color to restore when a text re-edit ends: re-editing
+    /// borrows `current_color` for the edited text's own color.
+    pub text_edit_prev_color: Option<Color>,
     pub current_thickness: f32,
     pub is_selecting: bool,
     pub drag_start: Option<Point>,
@@ -149,6 +152,7 @@ impl OverlayState {
             color: self.current_color,
             font_size: self.text_input_font_size,
         });
+        self.restore_text_edit_color();
         if let Some((idx, old)) = self.text_edit_origin.take() {
             let idx = idx.min(self.annotations.len());
             if let Some(ann) = ann {
@@ -178,6 +182,13 @@ impl OverlayState {
         }
         self.text_input_active = false;
         self.text_preedit.clear();
+    }
+
+    /// Put back the drawing color a text re-edit replaced (no-op otherwise).
+    pub fn restore_text_edit_color(&mut self) {
+        if let Some(color) = self.text_edit_prev_color.take() {
+            self.current_color = color;
+        }
     }
 
     /// The text shown while typing: what is entered plus any IME composition.
@@ -222,6 +233,7 @@ impl OverlayState {
             text_input_font_size: 20.0,
             text_edit_origin: None,
             current_color: color,
+            text_edit_prev_color: None,
             current_thickness: thickness,
             is_selecting: false,
             drag_start: None,
@@ -344,6 +356,18 @@ impl OverlayState {
             &self.annotations,
         );
         Some((pixels, r.w, r.h))
+    }
+
+    /// Copy's UI-thread share of `flattened_selection`: the pixels plus the
+    /// annotations still to draw on them with `export::flatten_annotations`,
+    /// which the caller runs on its worker. Outside preview mode the pixels
+    /// are already flattened and no annotations are returned.
+    pub fn selection_to_flatten(&self) -> Option<(Vec<u8>, u32, u32, Vec<Annotation>)> {
+        if self.preview_mode {
+            return self.export_selection();
+        }
+        let (pixels, w, h) = self.flattened_selection()?;
+        Some((pixels, w, h, Vec::new()))
     }
 
     /// Save uses the same canvas as Copy/Upload/Pin, with flattening on its worker.

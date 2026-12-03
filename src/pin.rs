@@ -71,6 +71,97 @@ pub fn framed_pixels(pixels: &[u8], img_w: u32, img_h: u32, accent: (u8, u8, u8)
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
+const PIN_FILE_PREFIX: &str = "snipping_tool_ul_pin_";
+
+fn pin_temp_path(dir: &std::path::Path) -> PathBuf {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(
+        "{PIN_FILE_PREFIX}{}_{ts}_{sequence}.png",
+        std::process::id()
+    ))
+}
+
+/// Encodes the unframed capture to `path`.
+fn write_pin_png(path: &std::path::Path, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
+    use image::ImageEncoder;
+    use std::io::Write;
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut out = std::io::BufWriter::new(file);
+    image::codecs::png::PngEncoder::new_with_quality(
+        &mut out,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    )
+    .write_image(pixels, w, h, image::ExtendedColorType::Rgba8)
+    .map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())
+}
+
+/// The process id embedded in a pin temp file name, if `name` is one.
+fn pin_file_owner(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PIN_FILE_PREFIX)?.strip_suffix(".png")?;
+    let mut parts = rest.split('_');
+    let pid = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<u128>().ok()?;
+    parts.next()?.parse::<u64>().ok()?;
+    parts.next().is_none().then_some(pid)
+}
+
+/// Removes pin temp PNGs in `dir` left behind by a process that no longer
+/// runs (crash, kill, logoff). Files of running processes, including this
+/// one, are never touched. `is_running` answers for a process id.
+pub fn remove_stale_pin_files(dir: &std::path::Path, is_running: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(pin_file_owner) else {
+            continue;
+        };
+        if pid != std::process::id() && !is_running(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Sweeps the user's Temp folder for pin files of dead processes.
+pub fn remove_stale_pin_temp_files() {
+    remove_stale_pin_files(&std::env::temp_dir(), process_is_running);
+}
+
+#[cfg(target_os = "windows")]
+fn process_is_running(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: the handle is closed before returning.
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let mut code = 0u32;
+                let alive = GetExitCodeProcess(handle, &mut code).is_err() || code == STILL_ACTIVE;
+                let _ = CloseHandle(handle);
+                alive
+            }
+            // A process we may not open still exists.
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_is_running(_pid: u32) -> bool {
+    // Without a portable check, keep every file.
+    true
+}
+
 /// Both the window and its encoder own this guard. The file is removed only
 /// after the window closes AND the encoder has released its file handle.
 struct TempImage {
@@ -114,6 +205,31 @@ impl PinnedWindow {
             }
         }
         (out, img_w, img_h)
+    }
+
+    /// Reveal the capture in the file manager. The temp PNG is written on the
+    /// first request only, so a pin nobody reveals never copies or encodes it.
+    fn reveal_image(&mut self) {
+        if let Some(owner) = &self.temp_path {
+            reveal_in_file_manager(&owner.path);
+            return;
+        }
+        let owner = Arc::new(TempImage {
+            path: pin_temp_path(&std::env::temp_dir()),
+        });
+        self.temp_path = Some(owner.clone());
+        let (pixels, w, h) = self.image_pixels();
+        // Encode off the UI thread; Explorer opens once the file has landed.
+        crate::background::spawn(move || match write_pin_png(&owner.path, &pixels, w, h) {
+            Ok(()) => {
+                tracing::info!("Pin temp file saved to {}", owner.path.display());
+                reveal_in_file_manager(&owner.path);
+            }
+            Err(e) => {
+                tracing::warn!("Failed to save pin temp file: {e}");
+                let _ = std::fs::remove_file(&owner.path);
+            }
+        });
     }
 
     /// Create a pin for `pixels` (RGBA, `img_w` x `img_h`), positioned so the
@@ -168,51 +284,6 @@ impl PinnedWindow {
             }
         };
 
-        // Save the capture (without the frame) to a temp file for reveal support.
-        let temp_path = {
-            use image::ImageEncoder;
-            let temp_dir = std::env::temp_dir();
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis();
-            let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
-            let path = temp_dir.join(format!(
-                "snipping_tool_ul_pin_{}_{ts}_{sequence}.png",
-                std::process::id()
-            ));
-            let owner = Arc::new(TempImage { path });
-            // Encode off the UI thread so the pin appears immediately; a reveal
-            // before the file lands simply opens the folder.
-            let file_owner = owner.clone();
-            let file_pixels = pixels.to_vec();
-            crate::background::spawn(move || {
-                let file_path = &file_owner.path;
-                let encoded = std::fs::File::create(file_path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|file| {
-                        let mut out = std::io::BufWriter::new(file);
-                        image::codecs::png::PngEncoder::new_with_quality(
-                            &mut out,
-                            image::codecs::png::CompressionType::Fast,
-                            image::codecs::png::FilterType::Adaptive,
-                        )
-                        .write_image(&file_pixels, img_w, img_h, image::ExtendedColorType::Rgba8)
-                        .map_err(|e| e.to_string())?;
-                        use std::io::Write;
-                        out.flush().map_err(|e| e.to_string())
-                    });
-                match encoded {
-                    Ok(()) => tracing::info!("Pin temp file saved to {}", file_path.display()),
-                    Err(e) => {
-                        tracing::warn!("Failed to save pin temp file: {e}");
-                        let _ = std::fs::remove_file(file_path);
-                    }
-                }
-            });
-            Some(owner)
-        };
-
         let mut pin = Self {
             window,
             surface,
@@ -221,7 +292,7 @@ impl PinnedWindow {
             height: total_h,
             dragging: false,
             drag_start: None,
-            temp_path,
+            temp_path: None,
             ctrl: false,
             pointer: winit::dpi::PhysicalPosition::new(0., 0.),
             drag_out_from: None,
@@ -321,9 +392,7 @@ impl PinnedWindow {
                 button: MouseButton::Right,
                 ..
             } => {
-                if let Some(ref path) = self.temp_path {
-                    reveal_in_file_manager(&path.path);
-                }
+                self.reveal_image();
             }
 
             WindowEvent::MouseInput {

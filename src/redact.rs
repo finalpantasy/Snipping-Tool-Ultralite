@@ -151,6 +151,9 @@ fn is_amount(text: &str) -> bool {
     if text.contains(['$', '€', '£', '¥']) {
         return true;
     }
+    if is_ipv4(text) {
+        return false;
+    }
     // Drop a decimal part of one or two digits after the last . or , then
     // the rest must be thousands groups split by one kind of separator.
     let whole = match text.rfind(['.', ',']) {
@@ -164,6 +167,17 @@ fn is_amount(text: &str) -> bool {
             && groups[1..].iter().all(|g| g.len() == 3)
             && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_digit()))
     })
+}
+
+/// A dotted IPv4 address: four groups of 1 to 3 digits, each 255 or less.
+fn is_ipv4(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('.').collect();
+    groups.len() == 4
+        && groups.iter().all(|g| {
+            (1..=3).contains(&g.len())
+                && g.chars().all(|c| c.is_ascii_digit())
+                && g.parse::<u32>().is_ok_and(|n| n <= 255)
+        })
 }
 
 /// Timestamps ("2026-10-14T22") and sizes ("1920x1080") are not private.
@@ -296,6 +310,18 @@ mod tests {
 
     fn found(words: &[Word]) -> Vec<(f32, f32)> {
         private_areas(words).iter().map(|a| (a.x, a.w)).collect()
+    }
+
+    #[test]
+    fn ipv4_with_three_digit_octets_is_hidden() {
+        let second = vec![(100., 95.)];
+        for ip in ["192.168.100.254", "10.200.100.100", "203.113.100.200:8080"] {
+            assert_eq!(found(&line(0, &["Server", ip])), second, "{ip}");
+        }
+        // Thousands-grouped numbers are still amounts.
+        for n in ["1.234.567", "1.234.567.890"] {
+            assert!(found(&line(0, &["Total", n])).is_empty(), "{n}");
+        }
     }
 
     #[test]

@@ -956,7 +956,9 @@ impl LauncherWindow {
             self.pixmap = Pixmap::new(s.width, s.height).ok_or("Home allocation failed")?;
         }
         self.model.render(&mut self.pixmap);
-        self.surface.present(&self.pixmap)
+        // render starts with a full glass_fill, so the frame is swizzled in
+        // place instead of kept as a second full-size BGRA copy.
+        self.surface.present_consumed(&mut self.pixmap)
     }
     pub fn point(&self, x: f64, y: f64) -> Point {
         let s = self.window.inner_size();

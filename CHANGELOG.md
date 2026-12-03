@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.29 preview
+
+- **Linux and macOS builds (preview).** Linux needs an X11 session; Wayland is not supported yet. The macOS build is experimental and unsigned, and it asks for Screen Recording permission on first use. Both were tested only on GitHub's build machines, where the automated tests pass and a full-screen capture saves a correct PNG. Nobody has used the editor on a real Linux or Mac desktop yet, so please report what you find.
+- **The editor comes to the front after every snip.** Windows sometimes refused to bring it forward and left it behind the app you were using.
+- **Keep editor on top after a snip**, a new switch in **Settings > App**, off by default. While Settings, History, About or Save As is open, the editor steps back so it does not cover them.
+- Cancelling the picker keeps the open editor and its annotations.
+- **Hide private info** now finds IPv4 addresses with three-digit parts, such as 192.168.100.200.
+- Auto-save writes to a temporary file and gives it the final name only when the write is complete, so a crash never leaves a half-written image under that name.
+- Clicking the countdown cancels a delayed snip.
+- Editing a text box again no longer changes the color you draw with.
+- Resizing a Pencil stroke follows the pointer.
+- Settings no longer undoes a **Start on login** change made from the tray menu.
+- `--help` and `--version` print their text, and a startup error shows a message instead of closing silently.
+- Copying a 4K snip to the clipboard takes 38 ms instead of 54 ms. Copy and Upload keep the window busy for 7 to 12 ms instead of 22 to 29 ms.
+- Less memory:
+  - With the editor open, taking another snip frees the editor's image cache while you select: 74 MB on a 4K screen.
+  - Typing Chinese, Japanese or Korean loads 3.5 MB of font data for the first character instead of 17 MB.
+  - Saving or copying a 4K snip with annotations peaks at 52 MB instead of 85 MB.
+  - Home, Settings and About drop a spare copy of their window image.
+  - Pin windows keep no PNG copy until you choose Reveal, and pin files left over from a crash are removed at startup.
+
 ## 0.3.28 preview
 
 - **Type in Japanese, Chinese or Korean.** The Text tool accepts input-method text. The word you are composing shows in place, and the candidate list opens beside it. Characters Open Sans lacks are drawn with Windows' own Yu Gothic, Microsoft YaHei, Malgun Gothic or Segoe UI Symbol, which load only when first needed.

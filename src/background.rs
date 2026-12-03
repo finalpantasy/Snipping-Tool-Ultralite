@@ -73,6 +73,44 @@ pub fn join_all_until(deadline: Instant) {
     WORKERS.join_until(deadline);
 }
 
+/// Hand freed heap pages and untouched pages back to Windows once the tray is
+/// idle. Call once per idle period, never on the capture path: the heap
+/// pass takes about a millisecond and the next capture refaults what it
+/// decommitted.
+pub fn trim_idle_memory() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::{
+            Foundation::HANDLE,
+            System::{
+                Memory::{HeapOptimizeResources, HeapSetInformation},
+                ProcessStatus::EmptyWorkingSet,
+                Threading::GetCurrentProcess,
+            },
+        };
+        /// HEAP_OPTIMIZE_RESOURCES_INFORMATION, version 1.
+        #[repr(C)]
+        struct Optimize {
+            version: u32,
+            flags: u32,
+        }
+        let info = Optimize {
+            version: 1,
+            flags: 0,
+        };
+        // A null heap handle decommits the free block caches of every heap in
+        // the process. EmptyWorkingSet alone leaves them committed, so private
+        // bytes stayed at the peak of the last capture.
+        let _ = HeapSetInformation(
+            HANDLE::default(),
+            HeapOptimizeResources,
+            Some((&info as *const Optimize).cast()),
+            std::mem::size_of::<Optimize>(),
+        );
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

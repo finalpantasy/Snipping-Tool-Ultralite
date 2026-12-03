@@ -14,6 +14,19 @@ pub struct Cli {
     pub command: Option<Commands>,
 }
 
+impl Cli {
+    /// Parses `args`, calling `on_error` before returning any clap error,
+    /// including `--help` and `--version`. The GUI-subsystem binary has no
+    /// console, so it attaches the parent's there before clap prints.
+    pub fn parse_from_or_else<I, T>(args: I, on_error: impl FnOnce()) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        Self::try_parse_from(args).inspect_err(|_| on_error())
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Capture a screenshot

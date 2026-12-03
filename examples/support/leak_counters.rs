@@ -194,3 +194,13 @@ pub fn trim() {
     #[cfg(windows)]
     native::trim();
 }
+/// Restart peak tracking from the current live total.
+#[allow(dead_code)]
+pub fn reset_peak() {
+    PEAK.store(LIVE.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+/// Highest live total since the last reset.
+#[allow(dead_code)]
+pub fn peak() -> usize {
+    PEAK.load(Ordering::SeqCst)
+}

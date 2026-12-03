@@ -75,9 +75,19 @@ struct Picker {
     windows: *const crate::window_detect::WinRect,
     windows_len: usize,
     window_mode: bool,
+    /// The selection the veil, border and label currently show.
+    shown: Option<ScreenRect>,
 }
 
 impl Picker {
+    /// What a pointer at `end` must put on screen, or `None` when that is
+    /// already shown. Before the press every move selects nothing, and
+    /// within one window every move selects the same rectangle.
+    unsafe fn selection_change(&self, end: (i32, i32)) -> Option<Option<ScreenRect>> {
+        let next = self.selection_at(Some(end));
+        (next != self.shown).then_some(next)
+    }
+
     /// Pure selection calculation shared by the displayed region and commit.
     unsafe fn selection_at(&self, end: Option<(i32, i32)>) -> Option<ScreenRect> {
         if self.window_mode {
@@ -150,8 +160,14 @@ unsafe fn cursor(hwnd: HWND, lp: LPARAM) -> Option<(i32, i32)> {
     Some((p.x, p.y))
 }
 
-unsafe fn update_selection(hwnd: HWND, state: &Picker, end: (i32, i32)) {
-    let Some(rect) = state.selection_at(Some(end)) else {
+/// Returns the selection now on screen.
+unsafe fn update_selection(hwnd: HWND, state: &Picker, end: (i32, i32)) -> Option<ScreenRect> {
+    // Repeating the shown selection would redo every region and window call,
+    // including a redraw of the whole veil on each move before the press.
+    let Some(next) = state.selection_change(end) else {
+        return state.shown;
+    };
+    let Some(rect) = next else {
         let _ = ShowWindow(state.border, SW_HIDE);
         let _ = ShowWindow(state.readout, SW_HIDE);
         // The next selection must show the label again, even in the same place.
@@ -165,7 +181,7 @@ unsafe fn update_selection(hwnd: HWND, state: &Picker, end: (i32, i32)) {
             // A null region restores the full rectangular dim veil.
             let _ = SetWindowRgn(hwnd, HRGN::default(), true);
         }
-        return;
+        return None;
     };
     // Cut the selected area out of the dim veil. Region ownership transfers to
     // Windows only after a successful SetWindowRgn; temporary regions are freed.
@@ -203,6 +219,7 @@ unsafe fn update_selection(hwnd: HWND, state: &Picker, end: (i32, i32)) {
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
     show_readout(state.readout, rect, state.bounds);
+    Some(rect)
 }
 
 /// The readout's font at `dpi`: 9 pt Segoe UI.
@@ -490,7 +507,7 @@ unsafe extern "system" fn picker_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 // keep a borrowed mutable state reference across those calls.
                 let snapshot = *pointer;
                 if let Some(end) = snapshot.start {
-                    update_selection(hwnd, &snapshot, end);
+                    (*pointer).shown = update_selection(hwnd, &snapshot, end);
                 }
                 return LRESULT(0);
             }
@@ -500,7 +517,7 @@ unsafe extern "system" fn picker_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 let snapshot = *pointer;
                 if let Some(end) = cursor(hwnd, lp) {
-                    update_selection(hwnd, &snapshot, end);
+                    (*pointer).shown = update_selection(hwnd, &snapshot, end);
                 }
                 return LRESULT(0);
             }
@@ -668,6 +685,7 @@ fn select(
             windows: windows.as_ptr(),
             windows_len: windows.len(),
             window_mode,
+            shown: None,
         };
         let veil = match CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_LAYERED,
@@ -1010,6 +1028,60 @@ mod tests {
             windows: std::ptr::null(),
             windows_len: 0,
             window_mode: false,
+            shown: None,
+        }
+    }
+
+    /// Replays pointer moves the way the window procedure does and counts
+    /// the moves that reach the Win32 region and window calls.
+    unsafe fn screen_updates(picker: &mut Picker, moves: &[(i32, i32)]) -> usize {
+        let mut updates = 0;
+        for &end in moves {
+            if let Some(next) = picker.selection_change(end) {
+                updates += 1;
+                picker.shown = next;
+            }
+        }
+        updates
+    }
+
+    #[test]
+    fn pointer_moves_that_change_nothing_skip_the_window_calls() {
+        unsafe {
+            // Before the press every move selects nothing, which is already shown.
+            let mut hover = Picker {
+                start: None,
+                ..area_picker()
+            };
+            let moves: Vec<_> = (0..1000).map(|i| (i % 200 - 100, i % 150 - 50)).collect();
+            assert_eq!(screen_updates(&mut hover, &moves), 0);
+
+            // Each new rectangle is drawn once; repeating it draws nothing.
+            let mut drag = area_picker();
+            assert_eq!(screen_updates(&mut drag, &[(80, 90); 1000]), 1);
+            assert_eq!(rect_tuple(drag.shown), Some((20, 30, 60, 60)));
+            assert_eq!(screen_updates(&mut drag, &[(81, 90), (82, 91)]), 2);
+            // Collapsing to nothing must still clear the shown cutout once.
+            assert_eq!(screen_updates(&mut drag, &[(20, 30), (20, 30)]), 1);
+            assert_eq!(drag.shown, None);
+            assert_eq!(screen_updates(&mut drag, &[(80, 90)]), 1);
+
+            // Window mode: moving within one window keeps one rectangle.
+            let windows = [(0, 0, 50, 40), (60, 0, 50, 40)];
+            let mut pick = Picker {
+                start: None,
+                window_mode: true,
+                windows: windows.as_ptr(),
+                windows_len: windows.len(),
+                ..area_picker()
+            };
+            let inside: Vec<_> = (0..1000).map(|i| (i % 50, i % 40)).collect();
+            assert_eq!(screen_updates(&mut pick, &inside), 1);
+            assert_eq!(
+                screen_updates(&mut pick, &[(70, 10), (55, 10), (55, 12)]),
+                2
+            );
+            assert_eq!(pick.shown, None);
         }
     }
 
@@ -1181,6 +1253,7 @@ mod tests {
             windows: std::ptr::null(),
             windows_len: 0,
             window_mode: false,
+            shown: None,
         };
         assert!(!unsafe { picker.finish_click(Some((40, 20))) });
         assert!(!picker.done);
