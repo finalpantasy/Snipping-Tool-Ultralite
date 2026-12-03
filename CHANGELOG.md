@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.31 (unreleased)
+
+- PNG files are written on several processor cores. Copy, Save, auto-save, History and Pin produce exactly the same files as before, faster: a 4K screenshot encodes in about 4 to 6 ms instead of 21 ms, and 8K in about 14 ms instead of 84 to 107 ms (measured on a 32-core PC). Images smaller than 512 by 512 pixels keep the single-core encoder.
+
 ## 0.3.29 preview
 
 - **Linux and macOS builds (preview).** Linux needs an X11 session; Wayland is not supported yet. The macOS build is experimental and unsigned, and it asks for Screen Recording permission on first use. Both were tested only on GitHub's build machines, where the automated tests pass and a full-screen capture saves a correct PNG. Nobody has used the editor on a real Linux or Mac desktop yet, so please report what you find.
