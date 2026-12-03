@@ -4,7 +4,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::Parser;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use winit::event::{
@@ -999,7 +998,20 @@ impl App {
             });
             drop(picker);
             self.launcher = None; // Release home render resources before the next capture.
-            self.close_overlay();
+            if self.is_preview && self.overlay_window.is_some() {
+                // Keep the hidden editor and its annotations until a new snip
+                // arrives, so a cancelled picker brings them back. Only its
+                // render cache is freed for the selection.
+                self.editor_ui.release_frame_cache();
+                self.editor_ui.cancel_new_capture();
+                self.editor_pointer_down = false;
+                self.editor_view.end_pan();
+                self.space_held = false;
+                self.space_panned = false;
+                self.modifiers = ModifiersState::empty();
+            } else {
+                self.close_overlay();
+            }
             return;
         }
         #[cfg(not(target_os = "windows"))]
@@ -1107,6 +1119,7 @@ impl App {
         event_loop: &ActiveEventLoop,
         screenshot: capture::CapturedScreen,
         clipboard_sequence: Option<u32>,
+        auto_save: bool,
     ) -> Result<(), String> {
         let copied = clipboard_sequence.is_some();
         self.close_overlay();
@@ -1137,13 +1150,6 @@ impl App {
                     width: screenshot.width as f32,
                     height: screenshot.height as f32,
                 };
-                if self.config.general.history_enabled {
-                    let pixels = screenshot.pixels.clone();
-                    let (w, h) = (screenshot.width, screenshot.height);
-                    snipping_tool_ul::background::spawn(move || {
-                        let _ = snipping_tool_ul::history::save_to_history_if_new(&pixels, w, h);
-                    });
-                }
                 let mut state = OverlayState::new(screenshot, &self.config);
                 state.canvas_height = height;
                 state.preview_mode = true;
@@ -1177,12 +1183,33 @@ impl App {
                 self.render();
                 // Activate only after capture/copy and the first visible frame.
                 // Ordinary redraws must never steal focus back from another app.
+                self.apply_editor_level();
                 if let Some(window) = &self.overlay_window {
                     snipping_tool_ul::ui::activate_completed_preview(window);
                 }
+                // Full-size copies for History and auto-save are taken once the
+                // editor is on screen, so neither clone delays its first frame.
+                if let AppState::Capturing(ref o) = self.state {
+                    let (w, h) = (o.screenshot.width, o.screenshot.height);
+                    if self.config.general.history_enabled {
+                        let pixels = o.screenshot.pixels.clone();
+                        snipping_tool_ul::background::spawn(move || {
+                            let _ =
+                                snipping_tool_ul::history::save_to_history_if_new(&pixels, w, h);
+                        });
+                    }
+                    if auto_save {
+                        self.spawn_auto_save(o.screenshot.pixels.clone(), w, h);
+                    }
+                }
                 Ok(())
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                if auto_save {
+                    self.spawn_auto_save(screenshot.pixels, screenshot.width, screenshot.height);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -1233,6 +1260,7 @@ impl App {
         sw.render();
         tracing::info!("Settings window opened");
         self.settings_window = Some(sw);
+        self.apply_editor_level();
     }
 
     fn close_settings(&mut self, apply: bool) {
@@ -1254,6 +1282,7 @@ impl App {
                 .set_checked(snipping_tool_ul::autostart::is_enabled());
         }
         self.settings_window = None;
+        self.apply_editor_level();
         snipping_tool_ul::ui::note_window_removed();
         if let Some(about) = &self.about_window {
             about.window.request_redraw();
@@ -1339,10 +1368,31 @@ impl App {
         hw.render(self.config.general.history_enabled);
         tracing::info!("History window opened");
         self.history_window = Some(hw);
+        self.apply_editor_level();
+    }
+
+    /// Keep the editor above other apps only when the user asked for it and
+    /// no other UL window or dialog has to appear above it.
+    fn apply_editor_level(&self) {
+        if !self.is_preview {
+            return;
+        }
+        let Some(window) = &self.overlay_window else {
+            return;
+        };
+        let others_open = self.settings_window.is_some()
+            || self.history_window.is_some()
+            || self.about_window.is_some()
+            || self.save_dialog_pending;
+        window.set_window_level(snipping_tool_ul::ui::editor_window_level(
+            self.config.general.editor_on_top,
+            others_open,
+        ));
     }
 
     fn close_history(&mut self) {
         self.history_window = None;
+        self.apply_editor_level();
         snipping_tool_ul::ui::note_window_removed();
         tracing::info!("History window closed");
     }
@@ -1387,6 +1437,23 @@ impl App {
         }
     }
 
+    /// Writes a new snip to the auto-save folder on a worker.
+    fn spawn_auto_save(&self, pixels: Vec<u8>, w: u32, h: u32) {
+        let dir = self.config.auto_save_directory();
+        let proxy = self.proxy.clone();
+        let revision = self.image_revision;
+        snipping_tool_ul::background::spawn(move || {
+            let saved = dir.and_then(|dir| export::save_to_file(pixels, w, h, Some(&dir)));
+            if let Err(e) = saved {
+                let _ = proxy.send_event(UserEvent::Status {
+                    revision,
+                    message: format!("Auto-save failed: {e}"),
+                    upload_done: false,
+                });
+            }
+        });
+    }
+
     fn do_copy(&mut self) {
         if self.copy_pending {
             return;
@@ -1394,13 +1461,15 @@ impl App {
         if let AppState::Capturing(ref mut o) = self.state {
             o.commit_text();
         }
+        // Drawing the annotations into a full-size image is left to the worker,
+        // so the window keeps painting while Copy prepares.
         let data = if let AppState::Capturing(ref o) = self.state {
-            o.flattened_selection()
+            o.selection_to_flatten()
                 .map(|data| (data, o.annotations.clone()))
         } else {
             None
         };
-        if let Some(((pixels, w, h), annotations)) = data {
+        if let Some(((pixels, w, h, to_flatten), annotations)) = data {
             let ticket = snipping_tool_ul::clipboard_queue::reserve();
             let revision = self.image_revision;
             let proxy = self.proxy.clone();
@@ -1418,6 +1487,11 @@ impl App {
                         message: "Copy stopped unexpectedly. Image kept; retry Copy.".into(),
                     },
                 );
+                let pixels = if to_flatten.is_empty() {
+                    pixels
+                } else {
+                    export::flatten_annotations(&pixels, w, h, &to_flatten)
+                };
                 let (succeeded, message) =
                     match export::copy_with_ticket_sequence(ticket, &pixels, w, h) {
                         Ok(Some(sequence)) => {
@@ -1490,6 +1564,8 @@ impl App {
         }
         // Start the chooser before copying pixels, rendering annotations or encoding.
         self.save_dialog_pending = true;
+        // An on-top editor would cover the unowned Save As dialog.
+        self.apply_editor_level();
         let dir = self.config.auto_save_directory().ok();
         let revision = self.image_revision;
         let proxy = self.proxy.clone();
@@ -1864,18 +1940,6 @@ impl App {
         }
         if let AppState::Capturing(ref overlay) = self.state {
             if let Some((pixels, w, h)) = overlay.flattened_selection() {
-                if self.config.general.history_enabled {
-                    // Encode off the UI thread; the pin should appear immediately.
-                    let history_pixels = pixels.clone();
-                    snipping_tool_ul::background::spawn(move || {
-                        let _ = snipping_tool_ul::history::save_to_history_if_new(
-                            &history_pixels,
-                            w,
-                            h,
-                        );
-                    });
-                }
-
                 // Position the pin where the selection is on screen, accounting
                 // for the virtual-desktop offset of the captured area (the
                 // selection is in screenshot coordinates, which can start at a
@@ -1887,6 +1951,13 @@ impl App {
                         self.pinned_windows.push(pin);
                         created = true;
                     }
+                }
+                if self.config.general.history_enabled {
+                    // The pin keeps its own copy, so this buffer moves to the
+                    // encoder instead of being cloned before the pin appears.
+                    snipping_tool_ul::background::spawn(move || {
+                        let _ = snipping_tool_ul::history::save_to_history_if_new(&pixels, w, h);
+                    });
                 }
             }
         }
@@ -2004,6 +2075,7 @@ impl App {
                             Ok(about) => {
                                 about.show();
                                 self.about_window = Some(about);
+                                self.apply_editor_level();
                             }
                             Err(e) => tracing::error!("Could not open About: {e}"),
                         }
@@ -2494,6 +2566,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::SavePathReady { revision, path } => {
                 self.save_dialog_pending = false;
+                self.apply_editor_level();
                 if let Some(path) = path {
                     if revision == self.image_revision {
                         self.save_chosen_path(path);
@@ -2602,26 +2675,18 @@ impl ApplicationHandler<UserEvent> for App {
                                 ))
                                 .show();
                         }
-                        if self.config.workflow.auto_save {
-                            let pixels = snip.screen.pixels.clone();
-                            let (w, h) = (snip.screen.width, snip.screen.height);
-                            let dir = self.config.auto_save_directory();
-                            let proxy = self.proxy.clone();
-                            let revision = self.image_revision;
-                            snipping_tool_ul::background::spawn(move || {
-                                let saved = dir
-                                    .and_then(|dir| export::save_to_file(pixels, w, h, Some(&dir)));
-                                if let Err(e) = saved {
-                                    let _ = proxy.send_event(UserEvent::Status {
-                                        revision,
-                                        message: format!("Auto-save failed: {e}"),
-                                        upload_done: false,
-                                    });
-                                }
-                            });
-                        }
+                        let auto_save = self.config.workflow.auto_save;
                         // A failed copy always keeps a recoverable preview.
                         if !self.config.workflow.open_preview && copied {
+                            if auto_save {
+                                self.spawn_auto_save(
+                                    snip.screen.pixels.clone(),
+                                    snip.screen.width,
+                                    snip.screen.height,
+                                );
+                            }
+                            // The new snip replaces the editor kept hidden during selection.
+                            self.close_overlay();
                             if self.config.general.history_enabled {
                                 let screen = snip.screen;
                                 snipping_tool_ul::background::spawn(move || {
@@ -2637,9 +2702,12 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             return;
                         }
-                        if let Err(error) =
-                            self.open_preview(event_loop, snip.screen, snip.clipboard_sequence)
-                        {
+                        if let Err(error) = self.open_preview(
+                            event_loop,
+                            snip.screen,
+                            snip.clipboard_sequence,
+                            auto_save,
+                        ) {
                             tracing::error!("Preview failed: {error}");
                             let _ = Notification::new()
                                 .summary("Snipping Tool UL")
@@ -2790,6 +2858,7 @@ impl ApplicationHandler<UserEvent> for App {
             if about.window.id() == _window_id {
                 if about.event(&event) {
                     self.about_window = None;
+                    self.apply_editor_level();
                     snipping_tool_ul::ui::note_window_removed();
                 }
                 return;
@@ -3205,6 +3274,12 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     WindowEvent::RedrawRequested => {
                         cd.render();
+                        return;
+                    }
+                    WindowEvent::MouseInput { state, button, .. }
+                        if snipping_tool_ul::countdown::is_cancel_click(state, button) =>
+                    {
+                        self.cancel_countdown(_event_loop);
                         return;
                     }
                     _ => {}
@@ -3856,6 +3931,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 let idx = idx.min(overlay.annotations.len());
                                 overlay.annotations.insert(idx, old_ann);
                             }
+                            overlay.restore_text_edit_color();
                             overlay.text_input_buffer.clear();
                             overlay.text_preedit.clear();
                             overlay.text_input_active = false;
@@ -4378,6 +4454,11 @@ impl ApplicationHandler<UserEvent> for App {
                                                 overlay.text_input_position = position;
                                                 overlay.text_input_buffer = text;
                                                 overlay.text_input_font_size = font_size;
+                                                overlay.text_edit_prev_color = Some(
+                                                    overlay
+                                                        .text_edit_prev_color
+                                                        .unwrap_or(overlay.current_color),
+                                                );
                                                 overlay.current_color = color;
                                                 self.needs_redraw = true;
                                                 return;
@@ -4834,6 +4915,7 @@ fn run_tray_app(config: Config, show_home: bool) {
     // Drag files left by a crash or an earlier session; off the start path.
     snipping_tool_ul::background::spawn(|| {
         snipping_tool_ul::drag_out::remove_old_files(&snipping_tool_ul::drag_out::drag_dir());
+        snipping_tool_ul::pin::remove_stale_pin_temp_files();
     });
     let mut app = App::new(config, proxy);
     app.show_home_on_start = show_home;
@@ -4973,16 +5055,22 @@ fn main() {
         }
     }
 
-    let cli = Cli::parse();
-
-    // For CLI subcommands, attach to the parent console so println!/eprintln!
-    // produce visible output (windows_subsystem = "windows" detaches stdout).
-    #[cfg(target_os = "windows")]
-    if cli.command.is_some() {
-        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-        unsafe {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    // For CLI subcommands, --help, --version and argument errors, attach to
+    // the parent console so println!/eprintln! and clap produce visible output
+    // (windows_subsystem = "windows" detaches stdout).
+    let attach_parent_console = || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+            unsafe {
+                let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            }
         }
+    };
+    let cli = Cli::parse_from_or_else(std::env::args_os(), attach_parent_console)
+        .unwrap_or_else(|e| e.exit());
+    if cli.command.is_some() {
+        attach_parent_console();
     }
 
     match cli.command {

@@ -12,7 +12,7 @@ use crate::ui::{measure, Canvas, Rect};
 
 /// Width / height of the settings window in logical pixels.
 pub const WIN_W: u32 = 420;
-pub const WIN_H: u32 = 590;
+pub const WIN_H: u32 = 630;
 
 /// Same annotation colors used by the editor, with stable saved names.
 const COLOR_CHOICES: &[(&str, Color)] = &[
@@ -47,6 +47,7 @@ pub enum Action {
     ToggleAutostart,
     ToggleHistory,
     ToggleUpdateCheck,
+    ToggleEditorOnTop,
     ToggleTheme,
     SetCloseBehavior(bool),
     TakeOverWindows,
@@ -108,8 +109,27 @@ pub struct SettingsUi {
     hovered: Option<usize>,
     /// Pending result channel for the async folder-picker dialog.
     browse_rx: Option<Receiver<Option<String>>>,
-    /// Auto-start choice: read from the registry once, written only on Save.
+    /// Auto-start choice made in this window, written only on Save. `None`
+    /// until the user toggles it, so Save never undoes a tray change.
     autostart: Option<bool>,
+    /// Auto-start state shown since the window opened, read from the registry once.
+    autostart_seen: Option<bool>,
+}
+
+/// The startup registration Save writes, if any. A choice made in Settings is
+/// applied. An untouched switch only rewrites a registration that is still
+/// enabled now (its Run value may point at a previous version's folder after
+/// an upgrade), so a tray toggle made while Settings was open is kept.
+fn autostart_to_apply(
+    choice: Option<bool>,
+    seen: Option<bool>,
+    enabled_now: impl FnOnce() -> bool,
+) -> Option<bool> {
+    match choice {
+        Some(true) => Some(true),
+        Some(false) => enabled_now().then_some(false),
+        None => (seen == Some(true) && enabled_now()).then_some(true),
+    }
 }
 
 /// Paints controls and records their logical hit targets in one pass.
@@ -422,6 +442,7 @@ impl SettingsUi {
             save_error: None,
             browse_rx: None,
             autostart: None,
+            autostart_seen: None,
         }
     }
 
@@ -460,9 +481,10 @@ impl SettingsUi {
     pub fn draw(&mut self, pixmap: &mut Pixmap) {
         crate::ui::glass_fill(pixmap);
         let scale = pixmap.width() as f32 / WIN_W as f32;
-        let autostart = *self
-            .autostart
+        let seen = *self
+            .autostart_seen
             .get_or_insert_with(crate::autostart::is_enabled);
+        let autostart = self.autostart.unwrap_or(seen);
         let mut hits = std::mem::take(&mut self.hit_rects);
         hits.clear();
         let mut p = Painter {
@@ -585,6 +607,11 @@ impl SettingsUi {
                 self.needs_redraw = true;
                 false
             }
+            Action::ToggleEditorOnTop => {
+                self.config.general.editor_on_top = !self.config.general.editor_on_top;
+                self.needs_redraw = true;
+                false
+            }
             Action::TakeOverWindows | Action::RestoreWindows => false,
             Action::ToggleTheme => {
                 let now_light = !self.config.general.theme.eq_ignore_ascii_case("light");
@@ -601,7 +628,10 @@ impl SettingsUi {
             }
             Action::ToggleAutostart => {
                 // Applied on Save like every other setting, so Esc/close discards it.
-                let current = self.autostart.unwrap_or_else(crate::autostart::is_enabled);
+                let current = self
+                    .autostart
+                    .or(self.autostart_seen)
+                    .unwrap_or_else(crate::autostart::is_enabled);
                 self.autostart = Some(!current);
                 self.needs_redraw = true;
                 false
@@ -627,17 +657,19 @@ impl SettingsUi {
                     return false;
                 }
                 self.saved = true;
-                if let Some(want) = self.autostart {
-                    // Always rewrite when enabling: the Run value may still point
-                    // at a previous version's folder after an upgrade.
-                    if want || crate::autostart::is_enabled() {
-                        if let Err(e) = crate::autostart::set_enabled(want) {
-                            tracing::error!("Auto-start toggle failed: {e}");
-                            self.save_error =
-                                Some("Settings saved; startup change failed. Please retry.".into());
-                            self.needs_redraw = true;
-                            return false;
-                        }
+                // Always rewrite when enabling: the Run value may still point
+                // at a previous version's folder after an upgrade.
+                if let Some(want) = autostart_to_apply(
+                    self.autostart,
+                    self.autostart_seen,
+                    crate::autostart::is_enabled,
+                ) {
+                    if let Err(e) = crate::autostart::set_enabled(want) {
+                        tracing::error!("Auto-start toggle failed: {e}");
+                        self.save_error =
+                            Some("Settings saved; startup change failed. Please retry.".into());
+                        self.needs_redraw = true;
+                        return false;
                     }
                 }
                 true
@@ -722,7 +754,7 @@ fn render_general_tab(p: &mut Painter, config: &Config, autostart: bool, editing
     p.text_right(ROW_R, row.y + row.h / 2., uploads, 12., theme::text_muted());
 
     // App behavior
-    let top = p.section(324., "App", ROW_H * 5.);
+    let top = p.section(324., "App", ROW_H * 6.);
     let row = p.row(top, ROW_H, "Theme");
     let light = general.theme.eq_ignore_ascii_case("light");
     let segs = p.segmented(row, &["Dark", "Light"], usize::from(light));
@@ -747,6 +779,9 @@ fn render_general_tab(p: &mut Painter, config: &Config, autostart: bool, editing
     // One request to GitHub a week at most; never downloads anything.
     let row = p.row(top + ROW_H * 4., ROW_H, "Check for updates weekly");
     p.switch(row, general.check_updates, Action::ToggleUpdateCheck);
+    p.divider(top + ROW_H * 5.);
+    let row = p.row(top + ROW_H * 5., ROW_H, "Keep editor on top after a snip");
+    p.switch(row, general.editor_on_top, Action::ToggleEditorOnTop);
 }
 
 fn render_shortcuts_tab(p: &mut Painter, config: &Config, editing: Option<usize>) {
@@ -843,5 +878,46 @@ impl SettingsWindow {
             self.styled = Some(mode);
         }
         let _ = self.surface.present(frame);
+    }
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    use super::*;
+
+    #[test]
+    fn untouched_switch_never_undoes_a_tray_change() {
+        // Shown off, then enabled from the tray: Save keeps it enabled.
+        assert_eq!(autostart_to_apply(None, Some(false), || true), None);
+        // Shown on, then removed from the tray: Save does not re-enable it.
+        assert_eq!(autostart_to_apply(None, Some(true), || false), None);
+        // Still enabled: Save refreshes the Run value for this version.
+        assert_eq!(autostart_to_apply(None, Some(true), || true), Some(true));
+        assert_eq!(autostart_to_apply(None, None, || true), None);
+    }
+
+    #[test]
+    fn a_choice_made_in_settings_is_applied_on_save() {
+        assert_eq!(
+            autostart_to_apply(Some(true), Some(false), || false),
+            Some(true)
+        );
+        assert_eq!(
+            autostart_to_apply(Some(false), Some(true), || true),
+            Some(false)
+        );
+        assert_eq!(autostart_to_apply(Some(false), Some(true), || false), None);
+    }
+
+    #[test]
+    fn drawing_settings_does_not_record_a_startup_choice() {
+        let mut ui = SettingsUi::new(Config::default());
+        let mut pixmap = Pixmap::new(WIN_W, WIN_H).unwrap();
+        ui.draw(&mut pixmap);
+        assert!(ui.autostart.is_none());
+        assert!(ui.autostart_seen.is_some());
+        let seen = ui.autostart_seen.unwrap();
+        ui.handle_action(Action::ToggleAutostart);
+        assert_eq!(ui.autostart, Some(!seen));
     }
 }

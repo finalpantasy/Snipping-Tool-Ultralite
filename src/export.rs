@@ -612,6 +612,24 @@ fn save_auto_png(
     use std::io::Write;
     validate_image(pixels, width, height)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create auto-save folder: {e}"))?;
+    // Encode into a staging file, then claim the final name without replacing
+    // anything. A crash or power loss mid-encode leaves only a .part file, never
+    // a truncated PNG that sync clients upload or Explorer lists as a capture.
+    let (part, file) = reserve_save_file(&dir.join(format!("{stem}.png")))?;
+    let mut writer = std::io::BufWriter::new(file);
+    let written = image::codecs::png::PngEncoder::new(&mut writer)
+        .write_image(pixels, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("Failed to encode auto-save: {e}"))
+        .and_then(|()| {
+            writer
+                .flush()
+                .map_err(|e| format!("Failed to write auto-save: {e}"))
+        });
+    drop(writer);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
     for suffix in 0..128 {
         let name = if suffix == 0 {
             format!("{stem}.png")
@@ -619,32 +637,39 @@ fn save_auto_png(
             format!("{stem}_{suffix}.png")
         };
         let path = dir.join(name);
-        let file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => file,
+        match std::fs::hard_link(&part, &path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&part);
+                return Ok(path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Failed to create auto-save file: {e}")),
-        };
-        let mut writer = std::io::BufWriter::new(file);
-        let written = image::codecs::png::PngEncoder::new(&mut writer)
-            .write_image(pixels, width, height, image::ExtendedColorType::Rgba8)
-            .map_err(|e| format!("Failed to encode auto-save: {e}"))
-            .and_then(|()| {
-                writer
-                    .flush()
-                    .map_err(|e| format!("Failed to write auto-save: {e}"))
-            });
-        if let Err(e) = written {
-            // A truncated PNG would sit in the auto-save folder looking valid.
-            drop(writer);
-            let _ = std::fs::remove_file(&path);
-            return Err(e);
+            Err(_) => {
+                // No hard links here (FAT, some network shares): reserve the
+                // name with an empty file, then move the finished PNG over it.
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&part);
+                        return Err(format!("Failed to create auto-save file: {e}"));
+                    }
+                }
+                return match std::fs::rename(&part, &path) {
+                    Ok(()) => Ok(path),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&part);
+                        let _ = std::fs::remove_file(&path);
+                        Err(format!("Failed to save auto-save: {e}"))
+                    }
+                };
+            }
         }
-        return Ok(path);
     }
+    let _ = std::fs::remove_file(&part);
     Err("Auto-save filename collision limit reached; existing captures were preserved.".into())
 }
 
@@ -689,6 +714,20 @@ mod save_tests {
             image::open(&b).unwrap().to_rgba8().as_raw(),
             &[4, 5, 6, 255]
         );
+    }
+    #[test]
+    fn auto_save_leaves_only_finished_pngs_in_the_folder() {
+        let temp = TempFolder::new();
+        let a = save_auto_png(&[1, 2, 3, 255], 1, 1, &temp.0, "shot").unwrap();
+        let b = save_auto_png(&[4, 5, 6, 255], 1, 1, &temp.0, "shot").unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(&temp.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["shot.png", "shot_1.png"]);
+        assert_eq!(a.file_name().unwrap(), "shot.png");
+        assert_eq!(b.file_name().unwrap(), "shot_1.png");
     }
     #[test]
     fn invalid_auto_save_does_not_create_folders_or_files() {

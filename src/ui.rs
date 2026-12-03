@@ -4,6 +4,7 @@ use crate::{
     icons::{blend_pixmap, IconCache},
 };
 use tiny_skia::{Paint, PathBuilder, Pixmap, Transform};
+use winit::window::WindowLevel;
 
 pub const INK: (u8, u8, u8) = (237, 234, 243);
 pub const MUTED: (u8, u8, u8) = (189, 183, 201);
@@ -56,7 +57,23 @@ pub fn restore_after_capture(window: &winit::window::Window) {
     }
 }
 
-/// Activate a completed preview once, without sending synthetic input.
+/// Window level for the editor: above other apps only when the user chose
+/// "Keep editor on top" and no other UL window or dialog needs to sit above it.
+pub fn editor_window_level(keep_on_top: bool, other_ul_window_open: bool) -> WindowLevel {
+    if keep_on_top && !other_ul_window_open {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    }
+}
+
+/// Bring a completed preview to the front once, without sending synthetic input.
+///
+/// `HWND_TOP` alone is not enough: when Windows refuses the foreground change
+/// (focus moved to another app while the picker closed, a timed snip, a
+/// tray click), the preview stayed behind the active app. Passing through the
+/// topmost band and straight back puts it above every ordinary window each
+/// time, with no lasting topmost state unless the user asked for it.
 pub fn activate_completed_preview(window: &winit::window::Window) {
     if !window.is_visible().unwrap_or(false) || window.is_minimized() == Some(true) {
         return;
@@ -66,8 +83,9 @@ pub fn activate_completed_preview(window: &winit::window::Window) {
         use windows::Win32::{
             Foundation::HWND,
             UI::WindowsAndMessaging::{
-                GetForegroundWindow, SetForegroundWindow, SetWindowPos, HWND_TOP, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSIZE,
+                GetForegroundWindow, GetWindowLongW, SetForegroundWindow, SetWindowPos,
+                GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                WS_EX_TOPMOST,
             },
         };
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -79,17 +97,17 @@ pub fn activate_completed_preview(window: &winit::window::Window) {
         };
         let hwnd = HWND(raw.hwnd.get() as _);
         unsafe {
-            // Raise a normal window once; this does not make it always on top.
-            if let Err(error) = SetWindowPos(
-                hwnd,
-                HWND_TOP,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            ) {
-                tracing::warn!("Could not raise capture preview: {error}");
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // A window the user keeps on top already has WS_EX_TOPMOST; leave it.
+            let already_topmost = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if !already_topmost {
+                // Always run the second call so a failure can never leave the
+                // window topmost behind winit's back.
+                let up = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                let back = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                if let Err(error) = up.and(back) {
+                    tracing::warn!("Could not raise capture preview: {error}");
+                }
             }
             if GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd).as_bool() {
                 // Honor Windows focus restrictions without input injection,

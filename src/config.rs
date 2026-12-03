@@ -69,6 +69,10 @@ pub struct GeneralConfig {
     /// Unix seconds of the last update check; 0 means never.
     #[serde(default)]
     pub last_update_check: u64,
+    /// Keep the editor above other apps after a snip. When false the editor
+    /// still comes to the front after each snip, as an ordinary window.
+    #[serde(default)]
+    pub editor_on_top: bool,
 }
 
 impl Default for GeneralConfig {
@@ -83,6 +87,7 @@ impl Default for GeneralConfig {
             quit_on_close: false,
             check_updates: true,
             last_update_check: 0,
+            editor_on_top: false,
         }
     }
 }

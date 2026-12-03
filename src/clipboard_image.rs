@@ -137,17 +137,47 @@ mod win {
         pub(super) dib: GlobalBuffer,
     }
 
+    /// Images at least this large build the bitmap on a second thread while
+    /// the PNG encodes; smaller ones are not worth a thread start.
+    pub(super) const PARALLEL_MIN_BYTES: usize = 4 << 20;
+
+    /// Moves a filled bitmap off the scoped thread that built it.
+    struct SendBuffer(GlobalBuffer);
+    // SAFETY: moveable global memory belongs to the process, not to the thread
+    // that allocated it, and the handle has exactly one owner at a time.
+    unsafe impl Send for SendBuffer {}
+
     /// Build both clipboard payloads without touching the clipboard.
     pub(super) fn prepare(pixels: &[u8], width: u32, height: u32) -> Result<Payload, String> {
         let dib_len = super::dibv5_len(width, height)
             .ok_or("Image is too large for the Windows clipboard")?;
-        let encoded = super::encode_png(pixels, width, height)?;
-        let png = GlobalBuffer::filled(encoded.len(), |dst| dst.copy_from_slice(&encoded))?;
-        drop(encoded);
-        let dib = GlobalBuffer::filled(dib_len, |dst| {
-            super::write_dibv5(dst, pixels, width, height)
-        })?;
-        Ok(Payload { png, dib })
+        let build_png = || {
+            let encoded = super::encode_png(pixels, width, height)?;
+            GlobalBuffer::filled(encoded.len(), |dst| dst.copy_from_slice(&encoded))
+        };
+        let build_dib = || {
+            GlobalBuffer::filled(dib_len, |dst| {
+                super::write_dibv5(dst, pixels, width, height)
+            })
+            .map(SendBuffer)
+        };
+        if pixels.len() < PARALLEL_MIN_BYTES {
+            let png = build_png()?;
+            let dib = build_dib()?.0;
+            return Ok(Payload { png, dib });
+        }
+        // The two payloads are independent reads of the same pixels.
+        std::thread::scope(|scope| {
+            let dib = scope.spawn(build_dib);
+            let png = build_png();
+            let dib = dib
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            Ok(Payload {
+                png: png?,
+                dib: dib?.0,
+            })
+        })
     }
 
     struct OpenedClipboard;
@@ -293,6 +323,21 @@ mod tests {
     fn prepared_global_payloads_round_trip_without_clipboard() {
         let (width, height) = (9, 4);
         let pixels = sample(width, height);
+        let payload = win::prepare(&pixels, width, height).unwrap();
+        let png = payload.png.with_bytes(|b| b.to_vec()).unwrap();
+        let dib = payload.dib.with_bytes(|b| b.to_vec()).unwrap();
+        assert_eq!(decode_png(&png), (width, height, pixels.clone()));
+        assert_eq!(decode_dibv5(&dib), (width, height, pixels));
+    }
+
+    /// Large images build the bitmap on a second thread; both payloads must
+    /// still match the pixels exactly.
+    #[cfg(windows)]
+    #[test]
+    fn large_prepared_payloads_built_in_parallel_round_trip() {
+        let (width, height) = (1031, 1019);
+        let pixels = sample(width, height);
+        assert!(pixels.len() >= win::PARALLEL_MIN_BYTES);
         let payload = win::prepare(&pixels, width, height).unwrap();
         let png = payload.png.with_bytes(|b| b.to_vec()).unwrap();
         let dib = payload.dib.with_bytes(|b| b.to_vec()).unwrap();
