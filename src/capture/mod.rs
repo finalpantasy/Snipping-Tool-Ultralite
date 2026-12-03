@@ -78,6 +78,9 @@ impl std::str::FromStr for ScreenRect {
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 #[cfg(target_os = "linux")]
 mod wayland;
 
@@ -180,10 +183,71 @@ pub fn create_capturer() -> Result<Box<dyn ScreenCapture>, CaptureError> {
         Ok(Box::new(x11::X11Capturer::new()?))
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(macos::MacCapturer::new()?))
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Err(CaptureError::PlatformError(
             "Unsupported platform".to_string(),
         ))
+    }
+}
+
+/// Convert 32-bit little-endian rows with the alpha byte skipped (B, G, R, X
+/// in memory, as macOS display images use) to opaque RGBA. Rows may be
+/// padded beyond `w * 4`.
+pub fn bgrx_rows_to_rgba(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+) -> Result<Vec<u8>, CaptureError> {
+    if w == 0 || h == 0 {
+        return Err(CaptureError::NoDisplay);
+    }
+    if stride < w * 4 || data.len() < stride * (h - 1) + w * 4 {
+        return Err(CaptureError::PlatformError(
+            "Display image buffer is smaller than its size".to_string(),
+        ));
+    }
+    let mut pixels = vec![0u8; w * h * 4];
+    for (y, dst_row) in pixels.chunks_exact_mut(w * 4).enumerate() {
+        let src_row = &data[y * stride..y * stride + w * 4];
+        for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = 255;
+        }
+    }
+    Ok(pixels)
+}
+
+#[cfg(test)]
+mod bgrx_tests {
+    use super::bgrx_rows_to_rgba;
+
+    #[test]
+    fn padded_bgrx_rows_become_opaque_rgba() {
+        // 2x2 image, stride 12 (4 bytes of row padding), X bytes set to 0.
+        let data = [
+            1, 2, 3, 0, 4, 5, 6, 0, 9, 9, 9, 9, //
+            7, 8, 9, 0, 10, 11, 12, 0,
+        ];
+        let rgba = bgrx_rows_to_rgba(&data, 2, 2, 12).unwrap();
+        assert_eq!(
+            rgba,
+            [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255]
+        );
+    }
+
+    #[test]
+    fn short_or_empty_buffers_are_errors_not_panics() {
+        assert!(bgrx_rows_to_rgba(&[0; 15], 2, 2, 8).is_err());
+        assert!(bgrx_rows_to_rgba(&[0; 8], 2, 1, 4).is_err());
+        assert!(bgrx_rows_to_rgba(&[], 0, 0, 0).is_err());
     }
 }

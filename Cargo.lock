@@ -3158,6 +3158,7 @@ dependencies = [
  "base64",
  "chrono",
  "clap",
+ "core-graphics",
  "dirs",
  "fontdue",
  "global-hotkey",
