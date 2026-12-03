@@ -24,7 +24,7 @@ jobs:
       - name: Capture smoke test
         run: |
           xvfb-run -a -s "-screen 0 1280x720x24" ./target/release/snipping-tool-ul capture --save "$PWD/smoke-linux.png"
-          python3 -c "import struct,sys; d=open('smoke-linux.png','rb').read(24); assert d[:8]==b'\x89PNG\r\n\x1a\n'; w,h=struct.unpack('>II',d[16:24]); print('captured',w,'x',h); sys.exit(0 if (w,h)==(1280,720) else 1)"
+          cargo xtask png-size smoke-linux.png --expect 1280x720
       - name: Package and upload
         run: |
           set -euo pipefail

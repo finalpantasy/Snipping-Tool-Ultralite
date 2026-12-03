@@ -34,30 +34,7 @@ jobs:
         id: package
         shell: bash
         run: |
-          python - <<'PY'
-          import hashlib, json, os, re, zipfile
-          from pathlib import Path
-          version = re.search(r'^version = "(.+)"', Path('Cargo.toml').read_text(), re.M).group(1)
-          files = {'snipping-tool-ul.exe': Path('target/release/snipping-tool-ul.exe')}
-          for name in ('CHANGELOG.md', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md'):
-              files[name] = Path(name)
-          for folder in ('assets', 'docs', 'scripts'):
-              for p in sorted(Path(folder).rglob('*')):
-                  if p.is_file():
-                      files[p.as_posix()] = p
-          sums = {k: hashlib.sha256(v.read_bytes()).hexdigest().upper() for k, v in sorted(files.items())}
-          out = Path('out'); out.mkdir(exist_ok=True)
-          name = f'Snipping-Tool-UL-{version}-Windows-x64.zip'
-          with zipfile.ZipFile(out / name, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-              for k, v in sorted(files.items()):
-                  z.write(v, k)
-              z.writestr('SHA256.json', json.dumps(sums, indent=1) + '\n')
-          digest = hashlib.sha256((out / name).read_bytes()).hexdigest().upper()
-          sums_file = out / f'SHA256SUMS-{version}.txt'
-          sums_file.write_text(f'{digest}  {name}\n', newline='\n')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as o:
-              o.write(f'zip=out/{name}\nsums={sums_file.as_posix()}\n')
-          PY
+          cargo xtask package-windows
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
