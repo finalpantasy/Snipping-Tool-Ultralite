@@ -408,6 +408,19 @@ pub fn copy_with_ticket(
     copy_with_ticket_sequence(ticket, pixels, width, height).map(|s| s.is_some())
 }
 
+/// `copy_with_ticket` for pixels that already have a PNG encoding (a History
+/// file): Windows publishes those bytes instead of encoding the pixels again.
+/// `png` must decode to exactly `pixels`.
+pub fn copy_png_with_ticket(
+    ticket: u64,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    png: Option<&[u8]>,
+) -> Result<bool, String> {
+    copy_inner(ticket, pixels, width, height, png).map(|s| s.is_some())
+}
+
 /// Like `copy_with_ticket`, but also returns the clipboard sequence number
 /// the copy produced, read while the clipboard writer is still held.
 /// `Ok(None)` means a newer request was kept.
@@ -417,13 +430,23 @@ pub fn copy_with_ticket_sequence(
     width: u32,
     height: u32,
 ) -> Result<Option<u32>, String> {
+    copy_inner(ticket, pixels, width, height, None)
+}
+
+fn copy_inner(
+    ticket: u64,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    png: Option<&[u8]>,
+) -> Result<Option<u32>, String> {
     validate_image(pixels, width, height)?;
     let mut sequence = 0;
     // Windows: PNG and DIBV5 are built before the clipboard opens, then
     // published with bounded busy retries.
     #[cfg(windows)]
     let copied = crate::clipboard_queue::run(ticket, || {
-        let inside = crate::clipboard_image::write(pixels, width, height)?;
+        let inside = crate::clipboard_image::write_with_png(pixels, width, height, png)?;
         // Windows may count the change when the clipboard closes. One step
         // past the value read inside is still UL's copy; more means another
         // app wrote in between, so the copy is not claimed (Copy stays shown).
@@ -435,6 +458,8 @@ pub fn copy_with_ticket_sequence(
         };
         Ok(())
     })?;
+    #[cfg(not(windows))]
+    let _ = png;
     #[cfg(not(windows))]
     let copied = crate::clipboard_queue::run(ticket, || {
         use arboard::{Clipboard, ImageData};

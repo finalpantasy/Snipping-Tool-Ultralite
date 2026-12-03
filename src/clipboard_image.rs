@@ -71,7 +71,7 @@ pub fn write_dibv5(dst: &mut [u8], pixels: &[u8], width: u32, height: u32) {
 }
 
 #[cfg(windows)]
-pub use win::write;
+pub use win::{write, write_with_png};
 
 #[cfg(windows)]
 mod win {
@@ -147,11 +147,20 @@ mod win {
     // that allocated it, and the handle has exactly one owner at a time.
     unsafe impl Send for SendBuffer {}
 
-    /// Build both clipboard payloads without touching the clipboard.
-    pub(super) fn prepare(pixels: &[u8], width: u32, height: u32) -> Result<Payload, String> {
+    /// Build both clipboard payloads without touching the clipboard. `png`,
+    /// when given, is an encoding of exactly these pixels and is used as is.
+    pub(super) fn prepare(
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        png: Option<&[u8]>,
+    ) -> Result<Payload, String> {
         let dib_len = super::dibv5_len(width, height)
             .ok_or("Image is too large for the Windows clipboard")?;
         let build_png = || {
+            if let Some(png) = png {
+                return GlobalBuffer::filled(png.len(), |dst| dst.copy_from_slice(png));
+            }
             let encoded = super::encode_png(pixels, width, height)?;
             GlobalBuffer::filled(encoded.len(), |dst| dst.copy_from_slice(&encoded))
         };
@@ -161,7 +170,8 @@ mod win {
             })
             .map(SendBuffer)
         };
-        if pixels.len() < PARALLEL_MIN_BYTES {
+        // A ready PNG is one copy: no encode to overlap the bitmap with.
+        if pixels.len() < PARALLEL_MIN_BYTES || png.is_some() {
             let png = build_png()?;
             let dib = build_dib()?.0;
             return Ok(Payload { png, dib });
@@ -209,7 +219,18 @@ mod win {
     /// Returns the clipboard sequence number read while UL still holds the
     /// clipboard open, after publishing.
     pub fn write(pixels: &[u8], width: u32, height: u32) -> Result<u32, String> {
-        let payload = prepare(pixels, width, height)?;
+        write_with_png(pixels, width, height, None)
+    }
+
+    /// `write`, publishing `png` (an encoding of exactly these pixels, such
+    /// as a History file) instead of encoding the pixels again.
+    pub fn write_with_png(
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        png: Option<&[u8]>,
+    ) -> Result<u32, String> {
+        let payload = prepare(pixels, width, height, png)?;
         let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
         if png_format == 0 {
             return Err("Cannot register PNG clipboard format".into());
@@ -323,11 +344,33 @@ mod tests {
     fn prepared_global_payloads_round_trip_without_clipboard() {
         let (width, height) = (9, 4);
         let pixels = sample(width, height);
-        let payload = win::prepare(&pixels, width, height).unwrap();
+        let payload = win::prepare(&pixels, width, height, None).unwrap();
         let png = payload.png.with_bytes(|b| b.to_vec()).unwrap();
         let dib = payload.dib.with_bytes(|b| b.to_vec()).unwrap();
         assert_eq!(decode_png(&png), (width, height, pixels.clone()));
         assert_eq!(decode_dibv5(&dib), (width, height, pixels));
+    }
+
+    /// A History file's PNG is published byte for byte; it decodes to the
+    /// same pixels as the encode it replaces and the bitmap is unchanged, for
+    /// both the small and the large (formerly parallel) payload paths.
+    #[cfg(windows)]
+    #[test]
+    fn given_png_is_published_as_is_with_the_same_bitmap() {
+        for (width, height) in [(9, 4), (1031, 1019)] {
+            let pixels = sample(width, height);
+            let file = encode_png(&pixels, width, height).unwrap();
+            let fresh = win::prepare(&pixels, width, height, None).unwrap();
+            let reused = win::prepare(&pixels, width, height, Some(&file)).unwrap();
+            let bytes = |b: &win::GlobalBuffer| b.with_bytes(|b| b.to_vec()).unwrap();
+            assert_eq!(bytes(&reused.png), file);
+            assert_eq!(
+                decode_png(&bytes(&reused.png)),
+                decode_png(&bytes(&fresh.png))
+            );
+            assert_eq!(decode_png(&file), (width, height, pixels.clone()));
+            assert_eq!(bytes(&reused.dib), bytes(&fresh.dib));
+        }
     }
 
     /// Large images build the bitmap on a second thread; both payloads must
@@ -338,7 +381,7 @@ mod tests {
         let (width, height) = (1031, 1019);
         let pixels = sample(width, height);
         assert!(pixels.len() >= win::PARALLEL_MIN_BYTES);
-        let payload = win::prepare(&pixels, width, height).unwrap();
+        let payload = win::prepare(&pixels, width, height, None).unwrap();
         let png = payload.png.with_bytes(|b| b.to_vec()).unwrap();
         let dib = payload.dib.with_bytes(|b| b.to_vec()).unwrap();
         assert_eq!(decode_png(&png), (width, height, pixels.clone()));

@@ -33,13 +33,12 @@ notify-rust = "4"
 ureq = "2"
 serde_json = "1"
 base64 = "0.22"
-# Icons and the logo are plain paths: no SVG text, fonts or raster images.
-resvg = { version = "0.44", default-features = false }
 ring = "0.17"
 
 [dev-dependencies]
 # examples/render_design_svg.rs renders design mockups that contain SVG text.
-# Resolver 2 keeps these features out of the shipped binary.
+# The icon parity test and examples/bake_icons.rs also use it. The shipped
+# binary has no SVG parser: icons are baked paths (src/icons/paths.rs).
 resvg = "0.44"
 # Tests decode the clipboard CF_DIBV5 bitmap; the BMP codec stays out of the app.
 image = { version = "0.25", default-features = false, features = ["bmp"] }

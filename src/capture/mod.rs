@@ -3,8 +3,8 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 pub use windows::{
-    capture_frozen_desktop, capture_region, initialize_dpi, monitor_rects, virtual_bounds,
-    BgraSnapshot,
+    capture_dc_region, capture_frozen_desktop, capture_region, initialize_dpi, monitor_rects,
+    virtual_bounds, BgraSnapshot,
 };
 
 /// Physical virtual-desktop coordinates, including negative monitor origins.

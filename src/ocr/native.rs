@@ -130,13 +130,15 @@ fn run(pixels: &[u8], width: u32, height: u32, control: &Control) -> Result<OcrR
         // SAFETY: our live reference and exclusive write lock own this buffer.
         // Every addressed row is checked against the platform's capacity.
         let data = unsafe { std::slice::from_raw_parts_mut(ptr, capacity as usize) };
-        for y in 0..height as usize {
+        let row_bytes = width as usize * 4;
+        for (y, src) in pixels
+            .chunks_exact(row_bytes)
+            .take(height as usize)
+            .enumerate()
+        {
             control.check()?;
             let offset = start + y * stride;
-            for x in 0..width as usize {
-                let p = &pixels[(y * width as usize + x) * 4..][..4];
-                data[offset + x] = luminance(p);
-            }
+            luminance_row(&mut data[offset..offset + width as usize], src);
         }
         drop(access);
         reference.Close().map_err(win_error)?;
@@ -241,6 +243,18 @@ fn luminance(p: &[u8]) -> u8 {
     ((gray * alpha + 255 * (255 - alpha) + 127) / 255) as u8
 }
 
+/// One row of `luminance`. Whole-row slices and fixed-size pixels drop the
+/// per-pixel bounds checks; a branch for opaque pixels measured slower than
+/// always compositing.
+pub fn luminance_row(dst: &mut [u8], rgba: &[u8]) {
+    for (d, p) in dst.iter_mut().zip(rgba.chunks_exact(4)) {
+        // chunks_exact(4) makes this infallible. This form measured about
+        // twice as fast as an array literal of the four bytes.
+        let p: [u8; 4] = p.try_into().unwrap();
+        *d = luminance(&p);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +282,34 @@ mod tests {
         assert_eq!(luminance(&[255, 0, 0, 255]), 77);
         assert_eq!(luminance(&[0, 255, 0, 255]), 149);
         assert_eq!(luminance(&[0, 0, 255, 255]), 29);
+    }
+    #[test]
+    fn row_fill_matches_per_pixel_luminance_for_every_alpha() {
+        // Every alpha 0..=255 against a spread of colors, including the
+        // channel extremes, compared with the per-pixel composite.
+        let mut rgba = Vec::new();
+        for alpha in 0..=255u32 {
+            for i in 0..256u32 {
+                let c = [
+                    (i * 37 + alpha) as u8,
+                    (i * 101 + 3 * alpha) as u8,
+                    (i * 13 + 7 * alpha) as u8,
+                ];
+                rgba.extend_from_slice(&[c[0], c[1], c[2], alpha as u8]);
+            }
+            for c in [
+                [0, 0, 0],
+                [255, 255, 255],
+                [255, 0, 0],
+                [0, 255, 0],
+                [0, 0, 255],
+            ] {
+                rgba.extend_from_slice(&[c[0], c[1], c[2], alpha as u8]);
+            }
+        }
+        let expected: Vec<u8> = rgba.chunks_exact(4).map(luminance).collect();
+        let mut actual = vec![0xA5; expected.len()];
+        luminance_row(&mut actual, &rgba);
+        assert_eq!(actual, expected);
     }
 }

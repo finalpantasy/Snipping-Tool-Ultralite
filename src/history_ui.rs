@@ -279,8 +279,10 @@ impl HistoryWindow {
                                 .timeout(4000)
                                 .show();
                         };
-                        let rgba = match crate::history_copy::decode(&path) {
-                            Ok(image) => image,
+                        // A History PNG is published as is; only the bitmap
+                        // format is built from the pixels.
+                        let (rgba, png) = match crate::history_copy::decode_keeping_png(&path) {
+                            Ok(decoded) => decoded,
                             Err(error) => {
                                 failed(&error.to_string());
                                 return;
@@ -290,7 +292,13 @@ impl HistoryWindow {
                             return;
                         }
                         let (w, h) = rgba.dimensions();
-                        match crate::export::copy_with_ticket(ticket, &rgba.into_raw(), w, h) {
+                        match crate::export::copy_png_with_ticket(
+                            ticket,
+                            &rgba.into_raw(),
+                            w,
+                            h,
+                            png.as_deref(),
+                        ) {
                             Ok(true) => {
                                 tracing::info!("Copied history image to clipboard");
                                 let _ = notify_rust::Notification::new()

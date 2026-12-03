@@ -18,6 +18,10 @@ pub fn shutdown_requested() -> bool {
 #[cfg(target_os = "windows")]
 #[path = "ocr/native.rs"]
 mod native;
+/// Exposed for the headless latency benchmark.
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub use native::luminance_row;
 
 #[cfg(target_os = "windows")]
 const OCR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);

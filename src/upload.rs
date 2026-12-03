@@ -397,9 +397,7 @@ fn multipart_body(
 ) -> Result<Vec<u8>, String> {
     if boundary.is_empty()
         || !boundary.bytes().all(|b| b.is_ascii_alphanumeric())
-        || png
-            .windows(boundary.len())
-            .any(|w| w == boundary.as_bytes())
+        || contains(png, boundary.as_bytes())
     {
         return Err("Invalid upload boundary".into());
     }
@@ -415,6 +413,21 @@ fn multipart_body(
     out.extend_from_slice(png);
     out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     Ok(out)
+}
+
+/// Whether `needle` occurs in `haystack`. Only offsets holding the needle's
+/// first byte are compared in full, instead of a slice compare at every byte.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let Some(last) = haystack.len().checked_sub(needle.len()) else {
+        return false;
+    };
+    haystack[..=last]
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == first && haystack[i + 1..].starts_with(rest))
 }
 
 fn catbox_link(reply: &str) -> Result<String, String> {
@@ -437,6 +450,40 @@ fn catbox_link(reply: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn boundary_search_matches_a_full_window_scan() {
+        let old = |h: &[u8], n: &[u8]| h.windows(n.len()).any(|w| w == n);
+        let mut s = 0x9E37_79B9u32;
+        // A 3-letter alphabet makes partial and overlapping matches common.
+        let hay: Vec<u8> = (0..4096)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                b"aab"[(s % 3) as usize]
+            })
+            .collect();
+        for len in 0..hay.len().min(40) {
+            for n in 1..8 {
+                for start in [0, 1, len / 2, len.saturating_sub(n)] {
+                    let needle = &hay[start.min(hay.len() - n)..][..n];
+                    assert_eq!(contains(&hay[..len], needle), old(&hay[..len], needle));
+                    let absent = [needle, b"c"].concat();
+                    assert!(!contains(&hay[..len], &absent));
+                }
+            }
+        }
+        for n in 1..12 {
+            for start in (0..hay.len() - n).step_by(97) {
+                let needle = &hay[start..start + n];
+                assert!(contains(&hay, needle));
+                assert_eq!(contains(&hay[1..], needle), old(&hay[1..], needle));
+            }
+        }
+        assert!(contains(b"xxSnippingToolUL1", b"SnippingToolUL1"));
+        assert!(!contains(b"SnippingToolUL", b"SnippingToolUL1"));
+        assert!(!contains(b"", b"a"));
+    }
     #[test]
     fn anonymous_form_contains_image_and_no_credentials() {
         let png = b"\x89PNG\r\n\x1a\nsynthetic bytes";

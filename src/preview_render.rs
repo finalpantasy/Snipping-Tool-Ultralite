@@ -117,19 +117,48 @@ fn block_color(
     let y = k.y + by * k.block;
     let w = k.block.min(k.w - bx * k.block);
     let h = k.block.min(k.h - by * k.block);
+    let n = w as u64 * h as u64;
+    let stride = screen.width as usize * 4;
+    let rows = (y..y + h).map(|yy| {
+        let start = yy as usize * stride + x as usize * 4;
+        &screen.pixels[start..start + w as usize * 4]
+    });
+    // Every channel is weighted by alpha. In an opaque block (any screenshot)
+    // that weight is 255 throughout, so the weighted mean equals the plain
+    // mean exactly and one pass of additions is enough. A block whose first
+    // pixel is translucent goes straight to the weighted pass.
+    if screen.pixels[y as usize * stride + x as usize * 4 + 3] == 255 {
+        let mut plain = [0u64; 4];
+        for row in rows.clone() {
+            let mut s = [0u32; 4];
+            for p in row.chunks_exact(4) {
+                for c in 0..4 {
+                    s[c] += p[c] as u32;
+                }
+            }
+            for c in 0..4 {
+                plain[c] += s[c] as u64;
+            }
+        }
+        if plain[3] == 255 * n {
+            return [
+                (plain[0] / n) as u8,
+                (plain[1] / n) as u8,
+                (plain[2] / n) as u8,
+                255,
+            ];
+        }
+    }
     let mut sum = [0u64; 4];
-    for yy in y..y + h {
-        let row = yy as usize * screen.width as usize * 4;
-        for xx in x..x + w {
-            let i = row + xx as usize * 4;
-            let alpha = screen.pixels[i + 3] as u64;
+    for row in rows {
+        for p in row.chunks_exact(4) {
+            let alpha = p[3] as u64;
             for c in 0..3 {
-                sum[c] += screen.pixels[i + c] as u64 * alpha;
+                sum[c] += p[c] as u64 * alpha;
             }
             sum[3] += alpha;
         }
     }
-    let n = w as u64 * h as u64;
     [
         (sum[0] / (255 * n)) as u8,
         (sum[1] / (255 * n)) as u8,
@@ -1059,6 +1088,89 @@ mod speed_tests {
             [0, 0, 0, 0],
             "transparent color must not bleed into a zoomed edge"
         );
+    }
+
+    /// `block_color` before the opaque fast path.
+    #[allow(clippy::needless_range_loop)]
+    fn previous_block_color(
+        screen: &crate::capture::CapturedScreen,
+        k: PixelationKey,
+        bx: u32,
+        by: u32,
+    ) -> [u8; 4] {
+        let x = k.x + bx * k.block;
+        let y = k.y + by * k.block;
+        let w = k.block.min(k.w - bx * k.block);
+        let h = k.block.min(k.h - by * k.block);
+        let mut sum = [0u64; 4];
+        for yy in y..y + h {
+            let row = yy as usize * screen.width as usize * 4;
+            for xx in x..x + w {
+                let i = row + xx as usize * 4;
+                let alpha = screen.pixels[i + 3] as u64;
+                for c in 0..3 {
+                    sum[c] += screen.pixels[i + c] as u64 * alpha;
+                }
+                sum[3] += alpha;
+            }
+        }
+        let n = w as u64 * h as u64;
+        [
+            (sum[0] / (255 * n)) as u8,
+            (sum[1] / (255 * n)) as u8,
+            (sum[2] / (255 * n)) as u8,
+            (sum[3] / n) as u8,
+        ]
+    }
+
+    #[test]
+    fn block_average_matches_previous_for_opaque_mixed_and_every_alpha() {
+        let (width, height) = (97, 61);
+        let opaque = screen(width, height);
+        // One translucent pixel per block exercises the weighted fallback;
+        // alpha cycles through all 256 values across the image.
+        let mut every_alpha = screen(width, height);
+        for (i, p) in every_alpha.pixels.chunks_exact_mut(4).enumerate() {
+            p[3] = (i * 7) as u8;
+        }
+        let mut one_hole = screen(width, height);
+        one_hole.pixels[(13 * width as usize + 20) * 4 + 3] = 254;
+        let mut extremes = screen(width, height);
+        for (i, p) in extremes.pixels.chunks_exact_mut(4).enumerate() {
+            let v = if i % 2 == 0 { 255 } else { 0 };
+            p.copy_from_slice(&[v, v, 255 - v, if i % 5 == 0 { 0 } else { 255 }]);
+        }
+        let mut white = screen(width, height);
+        white.pixels.fill(255);
+        for source in [&opaque, &every_alpha, &one_hole, &extremes, &white] {
+            for (x, y, w, h, block) in [
+                (0, 0, width, height, 1),
+                (0, 0, width, height, 2),
+                (3, 5, 90, 50, 7),
+                (11, 2, 64, 59, 64),
+                (1, 1, 95, 59, 96),
+            ] {
+                let key = PixelationKey {
+                    source: source.pixels.as_ptr() as usize,
+                    width,
+                    height,
+                    x,
+                    y,
+                    w,
+                    h,
+                    block,
+                };
+                for by in 0..h.div_ceil(block) {
+                    for bx in 0..w.div_ceil(block) {
+                        assert_eq!(
+                            block_color(source, key, bx, by),
+                            previous_block_color(source, key, bx, by),
+                            "block {bx},{by} of {w}x{h}/{block}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn screen(width: u32, height: u32) -> crate::capture::CapturedScreen {

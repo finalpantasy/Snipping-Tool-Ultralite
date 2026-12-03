@@ -1165,7 +1165,12 @@ impl App {
                 self.native_surface = Some(surface);
                 self.surface = None;
                 self.preview_frame = None;
+                // The previous editor's rendered icons stay valid: they are
+                // keyed by name, color and size, so a theme or DPI change only
+                // misses. Re-rasterizing them cost every snip's first frame.
+                let icons = std::mem::take(&mut self.editor_ui.header.icons);
                 self.editor_ui = snipping_tool_ul::editor_ui::EditorUi::new(&self.config);
+                self.editor_ui.header.icons = icons;
                 self.editor_ui.header.mode = self.capture_mode;
                 self.editor_ui.header.delay = self.delay_seconds;
                 self.editor_ui.header.status = if copied {
