@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.31 preview
+
+- Copy, Save, auto-save, History, Pin, drag-out and Upload encode PNGs on several CPU cores. A 4K snip encodes about 4 times faster (21 ms to 5 ms on a 32-core PC), and the files are byte-identical to before. The encode uses no more memory than the old one.
+- `--version` and `--help` print their text when their output is redirected to a file or pipe, and `--version` prints only the version. Log lines now go to stderr.
+
 ## 0.3.30 preview
 
 - The picker opens faster: its first frame takes 36 ms instead of 66 ms on a 4K screen.
