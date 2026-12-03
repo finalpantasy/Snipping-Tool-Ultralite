@@ -21,6 +21,48 @@ jobs:
         run: ./scripts/Test-CurrentUserIntegration.ps1
       - shell: pwsh
         run: ./scripts/Build-Portable.ps1
+      # DXGI Desktop Duplication against GDI on the runner's desktop.
+      # dxgi-strict fails instead of falling back, so it shows whether the
+      # runner can duplicate at all; the plain dxgi run must match GDI either
+      # way (through its silent fallback when duplication is unavailable).
+      - name: Capture backends match pixel for pixel
+        shell: pwsh
+        run: |
+          cargo build --release --locked --example png_compare --example capture_backend_bench
+          if ($LASTEXITCODE -ne 0) { throw 'example build failed' }
+          $exe = (Resolve-Path target/release/snipping-tool-ul.exe).Path
+          $compare = (Resolve-Path target/release/examples/png_compare.exe).Path
+          function Invoke-Capture([string]$backend, [string]$file) {
+            $env:SNIPPING_TOOL_UL_CAPTURE_BACKEND = $backend
+            $p = Start-Process $exe -ArgumentList @('capture', '--save', "$PWD/$file") -Wait -PassThru -NoNewWindow
+            Remove-Item Env:SNIPPING_TOOL_UL_CAPTURE_BACKEND
+            return $p.ExitCode
+          }
+          $strict = $false
+          # The desktop can change between two captures (a clock, a toast);
+          # retry a few pairs before calling a difference real.
+          foreach ($try in 1..3) {
+            if ((Invoke-Capture 'gdi' 'capture-gdi.png') -ne 0) { throw 'GDI capture failed' }
+            $code = Invoke-Capture 'dxgi-strict' 'capture-dxgi.png'
+            if ($code -ne 0) { break }
+            $strict = $true
+            & $compare capture-gdi.png capture-dxgi.png
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($try -eq 3) { throw 'DXGI and GDI captures differ' }
+          }
+          if (-not $strict) {
+            Write-Output '::warning::DXGI Desktop Duplication is unavailable on this runner; checking the GDI fallback instead.'
+            foreach ($try in 1..3) {
+              if ((Invoke-Capture 'gdi' 'capture-gdi.png') -ne 0) { throw 'GDI capture failed' }
+              if ((Invoke-Capture 'dxgi' 'capture-dxgi.png') -ne 0) { throw 'DXGI-with-fallback capture failed' }
+              & $compare capture-gdi.png capture-dxgi.png
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($try -eq 3) { throw 'fallback capture differs from GDI' }
+            }
+          } else {
+            Write-Output 'DXGI Desktop Duplication works on this runner and matches GDI.'
+          }
+          ./target/release/examples/capture_backend_bench.exe
 
   linux:
     runs-on: ubuntu-latest

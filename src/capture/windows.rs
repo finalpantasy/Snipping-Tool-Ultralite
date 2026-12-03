@@ -73,9 +73,9 @@ pub fn capture_region(rect: ScreenRect) -> Result<CapturedScreen, CaptureError> 
         // 96 DPI is 100% scaling.
         let dpi = GetDeviceCaps(screen, LOGPIXELSX);
         let scale_factor = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
-        let captured = capture_dc_region(screen, rect, scale_factor);
+        let snapshot = BgraSnapshot::from_screen(screen, rect, scale_factor);
         ReleaseDC(None, screen);
-        captured
+        snapshot?.region_rgba(rect)
     }
 }
 
@@ -124,7 +124,7 @@ pub fn capture_frozen_desktop() -> Result<BgraSnapshot, CaptureError> {
         // 96 DPI is 100% scaling.
         let dpi = GetDeviceCaps(screen, LOGPIXELSX);
         let scale_factor = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
-        let snapshot = BgraSnapshot::from_dc(screen, rect, scale_factor);
+        let snapshot = BgraSnapshot::from_screen(screen, rect, scale_factor);
         ReleaseDC(None, screen);
         snapshot
     }
@@ -140,12 +140,50 @@ pub struct BgraSnapshot {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
-    bits: *const u8,
+    bits: *mut u8,
     bounds: ScreenRect,
     scale_factor: f64,
 }
 
 impl BgraSnapshot {
+    /// Copy `rect` of the desktop (`screen` is the screen DC) with the
+    /// configured backend. DXGI Desktop Duplication falls back to the GDI
+    /// copy on any failure, silently, unless `dxgi-strict` is forced.
+    ///
+    /// # Safety
+    /// `screen` must be a valid screen device context for the duration of the call.
+    pub unsafe fn from_screen(
+        screen: HDC,
+        rect: ScreenRect,
+        scale_factor: f64,
+    ) -> Result<Self, CaptureError> {
+        use super::dxgi::{backend, capture_into, Backend};
+        let mode = backend();
+        if mode == Backend::Gdi {
+            return Self::from_dc(screen, rect, scale_factor);
+        }
+        let start = std::time::Instant::now();
+        let dxgi = Self::blank(rect, scale_factor).and_then(|mut snapshot| {
+            capture_into(rect, &monitor_rects(), snapshot.bgra_mut())
+                .map(|()| snapshot)
+                .map_err(|e| CaptureError::PlatformError(format!("DXGI capture: {e}")))
+        });
+        match dxgi {
+            Ok(snapshot) => {
+                tracing::info!(
+                    "Desktop captured with DXGI in {:.1} ms",
+                    start.elapsed().as_secs_f64() * 1e3
+                );
+                Ok(snapshot)
+            }
+            Err(e) if mode == Backend::DxgiStrict => Err(e),
+            Err(e) => {
+                tracing::info!("{e}; using GDI");
+                Self::from_dc(screen, rect, scale_factor)
+            }
+        }
+    }
+
     /// Copy `rect` of `source` (a screen or memory DC, in its own coordinates)
     /// into a new snapshot whose bounds are `rect`.
     ///
@@ -156,6 +194,27 @@ impl BgraSnapshot {
         rect: ScreenRect,
         scale_factor: f64,
     ) -> Result<Self, CaptureError> {
+        let snapshot = Self::blank(rect, scale_factor)?;
+        // Include existing layered popups/tooltips in the frozen screen image.
+        BitBlt(
+            snapshot.dc,
+            0,
+            0,
+            rect.width as i32,
+            rect.height as i32,
+            source,
+            rect.x,
+            rect.y,
+            SRCCOPY | CAPTUREBLT,
+        )
+        .map_err(|_| CaptureError::PlatformError("BitBlt failed".to_string()))?;
+        // The CPU reads the section directly; finish any batched GDI work.
+        let _ = GdiFlush();
+        Ok(snapshot)
+    }
+
+    /// A zero-filled snapshot of `rect`'s size in a new DIB section.
+    unsafe fn blank(rect: ScreenRect, scale_factor: f64) -> Result<Self, CaptureError> {
         let width = i32::try_from(rect.width).map_err(|_| CaptureError::NoDisplay)?;
         let height = i32::try_from(rect.height).map_err(|_| CaptureError::NoDisplay)?;
         if width <= 0 || height <= 0 {
@@ -201,30 +260,21 @@ impl BgraSnapshot {
                 ));
             }
         };
-        let snapshot = Self {
+        Ok(Self {
             dc,
             bitmap,
             previous: SelectObject(dc, bitmap),
             bits: bits.cast(),
             bounds: rect,
             scale_factor,
-        };
-        // Include existing layered popups/tooltips in the frozen screen image.
-        BitBlt(
-            dc,
-            0,
-            0,
-            width,
-            height,
-            source,
-            rect.x,
-            rect.y,
-            SRCCOPY | CAPTUREBLT,
-        )
-        .map_err(|_| CaptureError::PlatformError("BitBlt failed".to_string()))?;
-        // The CPU reads the section directly; finish any batched GDI work.
-        let _ = GdiFlush();
-        Ok(snapshot)
+        })
+    }
+
+    /// The section's rows for writing; GDI must not be using the bitmap.
+    fn bgra_mut(&mut self) -> &mut [u8] {
+        let len = self.bounds.width as usize * self.bounds.height as usize * 4;
+        // SAFETY: as `bgra`; `&mut self` makes this the only view.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, len) }
     }
 
     /// Physical virtual-desktop bounds of the snapshot.

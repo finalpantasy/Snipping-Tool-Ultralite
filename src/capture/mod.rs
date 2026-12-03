@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+mod dxgi;
+#[cfg(target_os = "windows")]
 mod windows;
 
 #[cfg(target_os = "windows")]

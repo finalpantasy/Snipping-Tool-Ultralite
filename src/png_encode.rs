@@ -396,7 +396,7 @@ impl BitWriter {
 
     /// Pad to a byte boundary and return the bytes.
     fn finish(mut self) -> Vec<u8> {
-        if self.nbits % 8 != 0 {
+        if !self.nbits.is_multiple_of(8) {
             self.write_bits(0, 8 - self.nbits % 8);
         }
         let bytes = self.nbits as usize / 8;
