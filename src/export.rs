@@ -595,8 +595,8 @@ pub fn save_image_to_path(
             img.write_with_encoder(image::codecs::webp::WebPEncoder::new_lossless(&mut writer))
                 .map_err(|e| e.to_string())?;
         } else {
-            img.write_with_encoder(image::codecs::png::PngEncoder::new(&mut writer))
-                .map_err(|e| e.to_string())?;
+            let (w, h) = img.dimensions();
+            crate::png_encode::write_rgba_fast(&mut writer, img.as_raw(), w, h)?;
         }
         use std::io::Write;
         writer.flush().map_err(|e| e.to_string())
@@ -649,7 +649,6 @@ fn save_auto_png(
     dir: &std::path::Path,
     stem: &str,
 ) -> Result<std::path::PathBuf, String> {
-    use image::ImageEncoder;
     use std::io::Write;
     validate_image(pixels, width, height)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create auto-save folder: {e}"))?;
@@ -658,12 +657,12 @@ fn save_auto_png(
     // a truncated PNG that sync clients upload or Explorer lists as a capture.
     let (part, file) = reserve_save_file(&dir.join(format!("{stem}.png")))?;
     let mut writer = std::io::BufWriter::new(file);
-    let written = image::codecs::png::PngEncoder::new(&mut writer)
-        .write_image(pixels, width, height, image::ExtendedColorType::Rgba8)
+    let written = crate::png_encode::encode_rgba_fast(pixels, width, height)
         .map_err(|e| format!("Failed to encode auto-save: {e}"))
-        .and_then(|()| {
+        .and_then(|png| {
             writer
-                .flush()
+                .write_all(&png)
+                .and_then(|()| writer.flush())
                 .map_err(|e| format!("Failed to write auto-save: {e}"))
         });
     drop(writer);

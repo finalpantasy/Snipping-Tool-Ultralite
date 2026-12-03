@@ -8,4 +8,6 @@ Segoe UI is read from the installed Windows system for interface labels and opti
 
 Toolbar icon paths come from Lucide (ISC) and Feather-derived icons (MIT). The complete notices are in assets/Lucide-LICENSE.txt.
 
+The parallel PNG encoder in src/png_encode.rs reproduces the output of two crates already in the dependency graph: its Huffman table, run coder and block header follow fdeflate 0.3.7, and its adaptive row filter follows png 0.18.1, both by the image-rs developers under MIT OR Apache-2.0.
+
 The source research in docs/INSPIRATION.md informs new implementations. No code from the other compared projects has been copied into this repository.

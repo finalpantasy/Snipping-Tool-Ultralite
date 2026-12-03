@@ -28,6 +28,7 @@ pub mod native_surface;
 pub mod ocr;
 pub mod overlay;
 pub mod pin;
+pub mod png_encode;
 pub mod preview;
 pub mod preview_render;
 pub mod redact;

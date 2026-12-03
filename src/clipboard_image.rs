@@ -10,18 +10,11 @@ const BI_BITFIELDS: u32 = 3;
 const LCS_SRGB: u32 = 0x7352_4742;
 const LCS_GM_IMAGES: u32 = 4;
 
-/// Encode straight RGBA8 pixels as PNG with the fast deflate preset History uses.
+/// Encode straight RGBA8 pixels as PNG with the fast deflate preset History
+/// uses, on several threads for large images (byte-identical output).
 pub fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new_with_quality(
-        &mut png,
-        image::codecs::png::CompressionType::Fast,
-        image::codecs::png::FilterType::Adaptive,
-    )
-    .write_image(pixels, width, height, image::ExtendedColorType::Rgba8)
-    .map_err(|e| format!("Failed to encode clipboard PNG: {e}"))?;
-    Ok(png)
+    crate::png_encode::encode_rgba_fast(pixels, width, height)
+        .map_err(|e| format!("Failed to encode clipboard PNG: {e}"))
 }
 
 /// Total CF_DIBV5 size (header plus 32-bit pixels), or `None` if Windows cannot describe it.

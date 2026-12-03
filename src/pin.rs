@@ -87,17 +87,10 @@ fn pin_temp_path(dir: &std::path::Path) -> PathBuf {
 
 /// Encodes the unframed capture to `path`.
 fn write_pin_png(path: &std::path::Path, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
-    use image::ImageEncoder;
     use std::io::Write;
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut out = std::io::BufWriter::new(file);
-    image::codecs::png::PngEncoder::new_with_quality(
-        &mut out,
-        image::codecs::png::CompressionType::Fast,
-        image::codecs::png::FilterType::Adaptive,
-    )
-    .write_image(pixels, w, h, image::ExtendedColorType::Rgba8)
-    .map_err(|e| e.to_string())?;
+    crate::png_encode::write_rgba_fast(&mut out, pixels, w, h)?;
     out.flush().map_err(|e| e.to_string())
 }
 
