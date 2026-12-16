@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Executable=(Join-Path $PSScriptRoot '..\snipping-tool-ul.exe'),
+    [string]$Executable='',
     [string]$Version='0.3.32',
     [string]$NoticeFolder='',
     [switch]$ReplaceWindowsSnippingTool,
@@ -8,6 +8,8 @@ param(
     [switch]$Interactive
 )
 $ErrorActionPreference='Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in [CmdletBinding()] parameter defaults under -File.
+if(!$Executable){$Executable=Join-Path $PSScriptRoot '..\snipping-tool-ul.exe'}
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid release version.'}
 $source=(Resolve-Path -LiteralPath $Executable).ProviderPath
 if(!$NoticeFolder){$NoticeFolder=Split-Path -LiteralPath $source}

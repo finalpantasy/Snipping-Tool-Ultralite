@@ -1,9 +1,11 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\snipping-tool-ul.exe'),
+    [string]$Executable = '',
     [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in [CmdletBinding()] parameter defaults under -File.
+if (!$Executable) { $Executable = Join-Path $PSScriptRoot '..\snipping-tool-ul.exe' }
 $resolvedExe = (Resolve-Path -LiteralPath $Executable).ProviderPath
 if ([IO.Path]::GetExtension($resolvedExe) -ne '.exe') { throw 'Select the Snipping Tool UL executable.' }
 $programs = [Environment]::GetFolderPath('Programs')

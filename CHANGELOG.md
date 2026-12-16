@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `scripts\Install-CurrentUser.ps1` and `scripts\Register-StartMenu.ps1` work again when run by hand with Windows PowerShell 5.1 (`powershell -File`). They found the app next to them only when the path was passed in. The in-app **Use as my Snipping Tool** button was not affected.
+
 ## 0.3.32 preview
 
 - **Snips reach the clipboard more reliably.** Some apps hold the clipboard open for a moment, and Snipping Tool UL used to give up after 25 ms. It now keeps trying for up to about one second. If another app replaces your snip right after it was copied, the editor says so and offers Copy again instead of claiming it was copied.

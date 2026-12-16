@@ -1,6 +1,9 @@
 [CmdletBinding()]
-param([string]$Executable=(Join-Path $PSScriptRoot '..\target\debug\examples\private_ui_probe.exe'),[string]$Report=(Join-Path $PSScriptRoot '..\target\private-ui-probe.json'))
+param([string]$Executable='',[string]$Report='')
 $ErrorActionPreference='Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in [CmdletBinding()] parameter defaults under -File.
+if(!$Executable){$Executable=Join-Path $PSScriptRoot '..\target\debug\examples\private_ui_probe.exe'}
+if(!$Report){$Report=Join-Path $PSScriptRoot '..\target\private-ui-probe.json'}
 $exePath=(Resolve-Path -LiteralPath $Executable).ProviderPath
 $reportPath=[IO.Path]::GetFullPath($Report)
 if(Test-Path -LiteralPath $reportPath){throw 'Choose a new report path; existing reports are preserved.'}
