@@ -14,11 +14,11 @@ pub enum SizeKind {
 impl SizeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Width => "Width",
-            Self::Text => "Size",
-            Self::Step => "Diameter",
-            Self::Pixelate => "Blocks",
-            Self::None => "Drag to size",
+            Self::Width => crate::i18n::n_("Width"),
+            Self::Text => crate::i18n::n_("Size"),
+            Self::Step => crate::i18n::n_("Diameter"),
+            Self::Pixelate => crate::i18n::n_("Blocks"),
+            Self::None => crate::i18n::n_("Drag to size"),
         }
     }
     pub fn limits(self) -> (f32, f32) {

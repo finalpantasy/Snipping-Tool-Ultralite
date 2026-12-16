@@ -3,6 +3,8 @@
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::i18n::tr;
+
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -38,8 +40,8 @@ enum Stop {
 impl Stop {
     fn message(self) -> &'static str {
         match self {
-            Self::Cancelled => "OCR cancelled during shutdown",
-            Self::TimedOut => "OCR timed out; try a smaller region",
+            Self::Cancelled => tr("OCR cancelled during shutdown"),
+            Self::TimedOut => tr("OCR timed out; try a smaller region"),
         }
     }
 }
@@ -190,7 +192,7 @@ where
     crate::export::validate_image(&pixels, width, height)?;
     active
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .map_err(|_| "Previous OCR is still finishing; try again shortly".to_string())?;
+        .map_err(|_| tr("Previous OCR is still finishing; try again shortly").to_string())?;
     let flight = Flight(active);
     let (send, recv) = std::sync::mpsc::channel();
     let worker_control = control.clone();
@@ -204,7 +206,7 @@ where
             drop(flight);
             let _ = send.send(result);
         })
-        .map_err(|e| format!("Failed to start OCR: {e}"))?;
+        .map_err(|e| crate::i18n::trf("Failed to start OCR: {e}", &[("e", &e)]))?;
     loop {
         if let Some(error) = control.failure.get() {
             control.request(Stop::Cancelled);
@@ -222,7 +224,7 @@ where
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("OCR stopped unexpectedly; try again".into())
+                return Err(tr("OCR stopped unexpectedly; try again").into())
             }
         }
     }
@@ -234,12 +236,12 @@ fn text_result(text: &[u16]) -> Result<String, String> {
     for ch in char::decode_utf16(text.iter().copied()) {
         bytes += ch.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8();
         if bytes > OUTPUT_LIMIT {
-            return Err("OCR output exceeded its size limit".into());
+            return Err(tr("OCR output exceeded its size limit").into());
         }
     }
     let text = String::from_utf16_lossy(text).trim().to_owned();
     if text.is_empty() {
-        Err("No text found in the selected region".into())
+        Err(tr("No text found in the selected region").into())
     } else {
         Ok(text)
     }
@@ -247,15 +249,15 @@ fn text_result(text: &[u16]) -> Result<String, String> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn extract_text(_pixels: &[u8], _width: u32, _height: u32) -> Result<String, String> {
-    Err("OCR is only available on Windows 10+".into())
+    Err(tr("OCR is only available on Windows 10+").into())
 }
 #[cfg(not(target_os = "windows"))]
 pub fn extract_text_owned(_pixels: Vec<u8>, _width: u32, _height: u32) -> Result<String, String> {
-    Err("OCR is only available on Windows 10+".into())
+    Err(tr("OCR is only available on Windows 10+").into())
 }
 #[cfg(not(target_os = "windows"))]
 pub fn find_words_owned(_pixels: Vec<u8>, _width: u32, _height: u32) -> Result<Vec<Word>, String> {
-    Err("OCR is only available on Windows 10+".into())
+    Err(tr("OCR is only available on Windows 10+").into())
 }
 
 #[cfg(all(test, target_os = "windows"))]

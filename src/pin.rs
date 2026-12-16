@@ -402,7 +402,7 @@ impl PinnedWindow {
                         Ok(true) => {
                             let _ = Notification::new()
                                 .summary("Snipping Tool UL")
-                                .body("Pin image copied to clipboard")
+                                .body(crate::i18n::tr("Pin image copied to clipboard"))
                                 .timeout(2000)
                                 .show();
                         }

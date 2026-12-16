@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.32 preview
+
+- **Snips reach the clipboard more reliably.** Some apps hold the clipboard open for a moment, and Snipping Tool UL used to give up after 25 ms. It now keeps trying for up to about one second. If another app replaces your snip right after it was copied, the editor says so and offers Copy again instead of claiming it was copied.
+- **The editor comes to the front more reliably**, including after timed snips, full-screen snips and repeated-area snips. When Windows refuses to bring a window forward, Snipping Tool UL now asks it a second way before falling back to flashing the taskbar button. The editor also opens on the monitor you snipped, sized to fit it.
+- A new copy no longer waits behind an older one that is still being encoded.
+- The editor no longer stays invisible if its first frame fails to draw.
+- The countdown window is hidden before the screen is captured, so it never shows up in a timed snip, and Esc works right after the countdown.
+- A hidden Settings or History window no longer stops the editor from staying on top.
+- **16 languages.** The interface follows your system language, or pick one in **Settings > App > Language**: English, 简体中文, 繁體中文, Español, Français, Português (Brasil), Русский, 日本語, Deutsch, Bahasa Indonesia, Türkçe, Tiếng Việt, 한국어, Italiano, Polski and Українська. Labels that are too long for their button are shortened to fit.
+- One wrong value in `config.toml` now resets only that setting instead of all of them. The old file is kept as `config.toml.bad` (then `.bad2` and so on, so earlier backups are not overwritten).
+- **Save as** no longer overwrites an existing file without asking when it adds `.png` to the name you typed; it picks `name (2).png` instead.
+- Editor shortcuts no longer fire when you type a character with AltGr (Ctrl+Alt) on European keyboards.
+- History loads thumbnails on up to four cores and reuses its drawing buffer, and it no longer checks for old-format history files on every refresh.
+- **macOS (beta):** a real `Snipping Tool UL.app` (universal, ad-hoc signed) with the Screen Recording prompt text, ⌘ shortcuts in the editor, notifications when a capture fails, and Chinese, Japanese and Korean text drawn with the system fonts.
+- **Linux (beta):** a tray icon that works (GTK), an `install.sh` that adds a menu entry for your user only, clipboard text and images that survive until another app takes them, notifications when a capture fails, and a clear message on Wayland instead of a black snip.
+
+
 ## 0.3.31 preview
 
 - Copy, Save, auto-save, History, Pin, drag-out and Upload encode PNGs on several CPU cores. A 4K snip encodes about 4 times faster (21 ms to 5 ms on a 32-core PC), and the files are byte-identical to before. The encode uses no more memory than the old one.

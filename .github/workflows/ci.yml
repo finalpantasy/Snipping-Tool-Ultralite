@@ -39,6 +39,15 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x720x24" ./target/release/snipping-tool-ul capture --save "$PWD/smoke-linux.png"
           cargo xtask png-size smoke-linux.png --expect 1280x720
+      - name: Linux install script
+        run: |
+          set -eu
+          d=$(mktemp -d); cp target/release/snipping-tool-ul packaging/linux/* "$d/"; cp assets/ul-icon.png "$d/snipping-tool-ul.png"
+          HOME="$d/home" sh "$d/install.sh"
+          test -x "$d/home/.local/bin/snipping-tool-ul"
+          grep -q "^Exec=$d/home/.local/bin/snipping-tool-ul\$" "$d/home/.local/share/applications/snipping-tool-ul.desktop"
+          HOME="$d/home" sh "$d/install.sh" --uninstall
+          test ! -e "$d/home/.local/bin/snipping-tool-ul"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snipping-tool-ul-linux-x86_64
@@ -61,6 +70,8 @@ jobs:
       - run: cargo build --release --locked --bins --target aarch64-apple-darwin
       - run: cargo build --release --locked --bins --target x86_64-apple-darwin
       - run: lipo -create -output snipping-tool-ul target/aarch64-apple-darwin/release/snipping-tool-ul target/x86_64-apple-darwin/release/snipping-tool-ul && lipo -info snipping-tool-ul
+      - name: App bundle Info.plist
+        run: sed "s/@VERSION@/0.0.0/g" packaging/macos/Info.plist > Info.plist && plutil -lint Info.plist
       # Hosted Macs may not grant Screen Recording; the step reports either a
       # real PNG or the permission message, and does not fail the build.
       - name: Capture smoke test

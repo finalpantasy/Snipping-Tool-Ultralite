@@ -278,7 +278,7 @@ impl Fallback {
 
 /// Han characters look different in Japanese, Chinese and Korean, so the
 /// system language picks which font draws them first.
-fn fallback_order(locale: &str) -> [&'static str; 4] {
+pub fn fallback_order(locale: &str) -> [&'static str; 4] {
     let locale = locale.to_ascii_lowercase();
     if locale.starts_with("zh") {
         ["msyh.ttc", "YuGothM.ttc", "malgun.ttf", "seguisym.ttf"]
@@ -289,15 +289,80 @@ fn fallback_order(locale: &str) -> [&'static str; 4] {
     }
 }
 
+/// System fonts with Chinese, Japanese and Korean characters on macOS and
+/// Linux, most wanted first for `locale`. Missing files are skipped.
+pub fn unix_fallbacks(locale: &str) -> Vec<&'static str> {
+    let locale = locale.to_ascii_lowercase();
+    #[cfg(target_os = "macos")]
+    let (zh, ja, ko, rest): (&[&str], &[&str], &[&str], &[&str]) = (
+        &[
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+        ],
+        &["/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"],
+        &["/System/Library/Fonts/AppleSDGothicNeo.ttc"],
+        &["/System/Library/Fonts/Apple Symbols.ttf"],
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (zh, ja, ko, rest): (&[&str], &[&str], &[&str], &[&str]) = (
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+        ],
+        &[
+            "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+            "/usr/share/fonts/truetype/takao-gothic/TakaoGothic.ttf",
+        ],
+        &[
+            "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+            "/usr/share/fonts/nanum/NanumGothic.ttf",
+        ],
+        &[
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        ],
+    );
+    let groups: [&[&str]; 3] = if locale.starts_with("zh") {
+        [zh, ja, ko]
+    } else if locale.starts_with("ko") {
+        [ko, zh, ja]
+    } else {
+        [ja, zh, ko]
+    };
+    groups.into_iter().flatten().chain(rest).copied().collect()
+}
+
+/// The language that decides how Han characters look: the interface
+/// language when it is Chinese, Japanese or Korean, else the system's.
+fn han_locale() -> String {
+    crate::i18n::cjk_preference()
+        .map(String::from)
+        .unwrap_or_else(user_locale)
+}
+
 static FALLBACKS: LazyLock<Vec<Fallback>> = LazyLock::new(|| {
-    let fonts = std::env::var_os("WINDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "C:\\Windows".into())
-        .join("Fonts");
-    fallback_order(&user_locale())
-        .iter()
-        .map(|name| Fallback::new(fonts.join(name)))
-        .collect()
+    let locale = han_locale();
+    if cfg!(target_os = "windows") {
+        let fonts = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "C:\\Windows".into())
+            .join("Fonts");
+        fallback_order(&locale)
+            .iter()
+            .map(|name| Fallback::new(fonts.join(name)))
+            .collect()
+    } else {
+        unix_fallbacks(&locale)
+            .into_iter()
+            .filter(|path| std::path::Path::new(path).is_file())
+            .map(Fallback::new)
+            .collect()
+    }
 });
 
 #[cfg(target_os = "windows")]
@@ -309,7 +374,10 @@ fn user_locale() -> String {
 
 #[cfg(not(target_os = "windows"))]
 fn user_locale() -> String {
-    std::env::var("LANG").unwrap_or_default()
+    crate::i18n::system_languages()
+        .into_iter()
+        .next()
+        .unwrap_or_default()
 }
 
 /// The fonts that draw one piece of text: Open Sans, plus any fallback that

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Snipping Tool UL
+GenericName=Screenshot Tool
+Comment=Take, mark up and share screenshots
+Exec=snipping-tool-ul
+Icon=snipping-tool-ul
+Terminal=false
+Categories=Utility;Graphics;
+Keywords=screenshot;snip;capture;screen;
+StartupNotify=false

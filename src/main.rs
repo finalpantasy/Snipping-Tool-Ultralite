@@ -26,6 +26,7 @@ use snipping_tool_ul::countdown::Countdown;
 use snipping_tool_ul::export;
 use snipping_tool_ul::geometry::{Color, Point};
 use snipping_tool_ul::history_ui::HistoryWindow;
+use snipping_tool_ul::i18n::{tr, trf};
 use snipping_tool_ul::launcher::{
     Action as HomeAction, CaptureMode, LauncherWindow, Model as HomeModel,
 };
@@ -55,7 +56,9 @@ fn snip_with_copy(clipboard_ticket: u64, screen: capture::CapturedScreen) -> Sni
     let clipboard_sequence = copy.as_ref().ok().copied().flatten();
     let clipboard_error = match copy {
         Ok(Some(_)) => None,
-        Ok(None) => Some("A newer clipboard request was kept. Use Copy to copy this image.".into()),
+        Ok(None) => {
+            Some(tr("A newer clipboard request was kept. Use Copy to copy this image.").into())
+        }
         Err(error) => Some(error),
     };
     SnipResult {
@@ -63,6 +66,67 @@ fn snip_with_copy(clipboard_ticket: u64, screen: capture::CapturedScreen) -> Sni
         clipboard_error,
         clipboard_sequence,
     }
+}
+
+/// A capture that failed on macOS or Linux (no Screen Recording permission,
+/// a Wayland session, no display) used to be logged only, so nothing seemed
+/// to happen. Tell the user why.
+#[cfg(not(target_os = "windows"))]
+fn notify_capture_error(message: &str) {
+    let _ = notify_rust::Notification::new()
+        .summary(snipping_tool_ul::i18n::tr(
+            "Snipping Tool UL could not capture the screen",
+        ))
+        .body(message)
+        .timeout(8000)
+        .show();
+}
+
+/// The shortcut modifier is held: Ctrl, or Command (or Ctrl) on macOS.
+/// Windows reports AltGr as Ctrl+Alt; that is typing (@, €, { on many
+/// European layouts), not a shortcut, so it never counts.
+fn shortcut_key(mods: ModifiersState) -> bool {
+    let primary = if cfg!(target_os = "macos") {
+        mods.super_key() || mods.control_key()
+    } else {
+        mods.control_key()
+    };
+    primary && !(mods.control_key() && mods.alt_key())
+}
+
+/// Editor size and position: 940 x 612 logical pixels, shrunk to fit small
+/// screens, centred on the monitor that holds the middle of the snip.
+fn editor_placement(
+    event_loop: &ActiveEventLoop,
+    snip: &capture::CapturedScreen,
+) -> (
+    winit::dpi::LogicalSize<f64>,
+    Option<winit::dpi::PhysicalPosition<i32>>,
+) {
+    let wanted = winit::dpi::LogicalSize::new(940.0, 612.0);
+    let cx = snip.x_offset as i64 + snip.width as i64 / 2;
+    let cy = snip.y_offset as i64 + snip.height as i64 / 2;
+    let monitor = event_loop.available_monitors().find(|m| {
+        let (p, s) = (m.position(), m.size());
+        cx >= p.x as i64
+            && cx < p.x as i64 + s.width as i64
+            && cy >= p.y as i64
+            && cy < p.y as i64 + s.height as i64
+    });
+    let Some(monitor) = monitor else {
+        return (wanted, None);
+    };
+    let scale = monitor.scale_factor().max(0.5);
+    let (p, s) = (monitor.position(), monitor.size());
+    // Leave room for the taskbar and the title bar.
+    let logical = winit::dpi::LogicalSize::new(
+        wanted.width.min(s.width as f64 / scale * 0.92),
+        wanted.height.min(s.height as f64 / scale * 0.86),
+    );
+    let (w, h) = (logical.width * scale, logical.height * scale);
+    let x = p.x + ((s.width as f64 - w) / 2.).max(0.) as i32;
+    let y = p.y + ((s.height as f64 - h) / 2.5).max(0.) as i32;
+    (logical, Some(winit::dpi::PhysicalPosition::new(x, y)))
 }
 
 struct SnipResult {
@@ -171,6 +235,12 @@ struct App {
     /// capturing a new global-hotkey combination).
     settings_modifiers: ModifiersState,
     needs_redraw: bool,
+    /// Only a mark being drawn changed since the last frame. `needs_redraw`
+    /// wins: any other change draws a full frame.
+    stroke_redraw: bool,
+    /// The editor frame holds what was last presented, so a stroke frame may
+    /// update part of it.
+    preview_presented: bool,
     last_render: Instant,
     capture_at: Option<Instant>,
     _hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
@@ -273,6 +343,8 @@ impl App {
             modifiers: ModifiersState::empty(),
             settings_modifiers: ModifiersState::empty(),
             needs_redraw: false,
+            stroke_redraw: false,
+            preview_presented: false,
             last_render: Instant::now(),
             capture_at: None,
             _hotkey_manager: None,
@@ -367,7 +439,7 @@ impl App {
             home.model.hotkey = self
                 .registered_hotkey
                 .clone()
-                .unwrap_or_else(|| "Unavailable".into());
+                .unwrap_or_else(|| tr("Unavailable").into());
             home.model.repeat_hotkey = self.registered_repeat_hotkey.clone();
             let _ = home.render();
             snipping_tool_ul::ui::restore_after_capture(&home.window);
@@ -575,7 +647,7 @@ impl App {
         ) {
             if let Err(e) = self.config.save() {
                 if let Some(h) = &mut self.launcher {
-                    h.model.status = format!("Settings could not be saved: {e}");
+                    h.model.status = trf("Settings could not be saved: {e}", &[("e", &e)]);
                 }
             }
         }
@@ -703,18 +775,19 @@ impl App {
                 let body = if persist_fallback {
                     self.config.hotkey.capture = active.clone();
                     match self.config.save() {
-                        Ok(()) => {
-                            format!("Could not use {requested}. Capture shortcut remains {active}.")
-                        }
+                        Ok(()) => trf(
+                            "Could not use {requested}. Capture shortcut remains {active}.",
+                            &[("requested", &requested), ("active", &active)],
+                        ),
                         Err(e) => {
                             tracing::error!("Could not persist retained hotkey: {e}");
-                            format!("Could not use {requested}. Using {active} for this session; saving the retained shortcut failed: {e}")
+                            trf("Could not use {requested}. Using {active} for this session; saving the retained shortcut failed: {e}", &[("requested", &requested), ("active", &active), ("e", &e)])
                         }
                     }
                 } else {
-                    format!(
-                        "{requested} is in use by another app. Using {active} for now; \
-                         {requested} will be tried again next start."
+                    trf(
+                        "{requested} is in use by another app. Using {active} for now; {requested} will be tried again next start.",
+                        &[("requested", &requested), ("active", &active)],
                     )
                 };
                 let _ = Notification::new()
@@ -726,14 +799,14 @@ impl App {
         } else {
             tracing::error!("No capture hotkey available: {failure}");
             let _ = Notification::new().summary("Snipping Tool UL")
-                .body("Capture hotkey is unavailable. Use New, or choose another shortcut in Settings.")
+                .body(tr("Capture hotkey is unavailable. Use New, or choose another shortcut in Settings."))
                 .timeout(5000).show();
         }
         // Show the binding that actually works, not the one that failed.
         self.editor_ui.header.hotkey = self
             .registered_hotkey
             .clone()
-            .unwrap_or_else(|| "Unavailable".into());
+            .unwrap_or_else(|| tr("Unavailable").into());
         if let Some(tray) = &self.tray {
             tray.update_capture_hotkey(self.registered_hotkey.as_deref());
         }
@@ -918,7 +991,8 @@ impl App {
         }
         self.image_revision = self.image_revision.wrapping_add(1);
         self.set_upload_feedback(UploadFeedback::None);
-        let flush = self.minimize_capture_windows() || flush;
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        let mut flush = self.minimize_capture_windows() || flush;
         self.about_window = None;
         #[cfg(target_os = "windows")]
         {
@@ -928,7 +1002,13 @@ impl App {
             let repeat = self.repeat_region.take();
             // All UL controls are already minimized and hidden. The worker
             // flushes their removal before acquiring the frozen desktop.
-            self.countdown = None;
+            // A countdown still on screen (the hotkey pressed while it ran)
+            // must be gone too, or its number lands in the snip.
+            if let Some(countdown) = self.countdown.take() {
+                countdown.hide();
+                snipping_tool_ul::ui::note_window_removed();
+                flush = true;
+            }
             self.capture_at = None;
             let mode = self.capture_mode;
             self.picker_active = true;
@@ -942,7 +1022,9 @@ impl App {
                 // `picker_active` cannot stay set and block every later capture.
                 let mut ready = ReadyGuard::new(
                     proxy,
-                    UserEvent::SnipReady(Err("Capture stopped unexpectedly. Try again.".into())),
+                    UserEvent::SnipReady(
+                        Err(tr("Capture stopped unexpectedly. Try again.").into()),
+                    ),
                 );
                 // Outlives the result so freeing the desktop never delays the
                 // clipboard or the preview.
@@ -1030,6 +1112,7 @@ impl App {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::error!("Failed to create capturer: {e}");
+                    notify_capture_error(&e.to_string());
                     return;
                 }
             };
@@ -1038,12 +1121,14 @@ impl App {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::error!("Screen capture failed: {e}");
+                    notify_capture_error(&e.to_string());
                     return;
                 }
             };
 
             if screens.is_empty() {
                 tracing::error!("No screens captured");
+                notify_capture_error(snipping_tool_ul::i18n::tr("No screen was captured."));
                 return;
             }
 
@@ -1127,9 +1212,16 @@ impl App {
         let copied = clipboard_sequence.is_some();
         self.close_overlay();
         let height = screenshot.height;
-        let attrs = WindowAttributes::default()
+        let (size, position) = editor_placement(event_loop, &screenshot);
+        let mut attrs = WindowAttributes::default()
             .with_title("Snipping Tool UL")
-            .with_inner_size(winit::dpi::LogicalSize::new(940, 612))
+            .with_inner_size(size);
+        // Open on the monitor where the snip was taken, not wherever Windows
+        // last put a window, where it was easy to miss on another screen.
+        if let Some(position) = position {
+            attrs = attrs.with_position(position);
+        }
+        let attrs = attrs
             .with_min_inner_size(winit::dpi::LogicalSize::new(
                 snipping_tool_ul::editor_ui::MIN_WIDTH,
                 snipping_tool_ul::editor_ui::MIN_HEIGHT,
@@ -1173,15 +1265,19 @@ impl App {
                 self.editor_ui.header.icons = icons;
                 self.editor_ui.header.mode = self.capture_mode;
                 self.editor_ui.header.delay = self.delay_seconds;
-                self.editor_ui.header.status = if copied {
-                    "Copied to clipboard"
+                self.editor_ui.header.status = if clipboard_sequence == Some(0) {
+                    // Copied, but another app wrote right after; Copy stays
+                    // offered so the user can put this snip back.
+                    tr("Copied, but another app changed the clipboard. Click Copy to copy again.")
+                } else if copied {
+                    tr("Copied to clipboard")
                 } else {
-                    "Copy failed. Click Copy to retry."
+                    tr("Copy failed. Click Copy to retry.")
                 }
                 .into();
                 if !copied {
                     if let AppState::Capturing(ref mut o) = self.state {
-                        o.show_toast("Copy failed. Click Copy to retry.".into(), 6000);
+                        o.show_toast(tr("Copy failed. Click Copy to retry.").into(), 6000);
                     }
                 }
                 self.pixmap = None;
@@ -1233,7 +1329,7 @@ impl App {
         let win_icon = snipping_tool_ul::launcher::window_icon();
 
         let mut attrs = WindowAttributes::default()
-            .with_title("Snipping Tool UL Settings")
+            .with_title(tr("Snipping Tool UL Settings"))
             .with_inner_size(winit::dpi::LogicalSize::new(
                 snipping_tool_ul::settings_ui::WIN_W,
                 snipping_tool_ul::settings_ui::WIN_H,
@@ -1275,6 +1371,14 @@ impl App {
         if apply {
             let old_binding = self.config.hotkey.capture.clone();
             self.config = Config::load(); // reload saved config
+            snipping_tool_ul::i18n::set_language(&self.config.general.language);
+            if let Some(tray) = &self.tray {
+                tray.relabel();
+            }
+            if let Some(window) = &self.overlay_window {
+                window.request_redraw();
+            }
+            self.needs_redraw = true;
             self.editor_ui.sync_preferences(&self.config);
             snipping_tool_ul::theme::set_mode(self.config.theme_mode());
             if self.config.hotkey.capture != old_binding && !self.cli_only {
@@ -1299,6 +1403,11 @@ impl App {
             snipping_tool_ul::launcher::style_window(&history.window);
             history.window.request_redraw();
         }
+        if apply {
+            if let Some(home) = &self.launcher {
+                home.window.request_redraw();
+            }
+        }
         if let Some(home) = &mut self.launcher {
             home.model.workflow = self.config.workflow.clone();
             home.model.history_enabled = self.config.general.history_enabled;
@@ -1306,7 +1415,7 @@ impl App {
             home.model.hotkey = self
                 .registered_hotkey
                 .clone()
-                .unwrap_or_else(|| "Unavailable".into());
+                .unwrap_or_else(|| tr("Unavailable").into());
             home.model.repeat_hotkey = self.registered_repeat_hotkey.clone();
             snipping_tool_ul::launcher::style_window(&home.window);
             home.window.request_redraw();
@@ -1335,7 +1444,7 @@ impl App {
         let win_icon = snipping_tool_ul::launcher::window_icon();
 
         let mut attrs = WindowAttributes::default()
-            .with_title("Snipping Tool UL \u{2014} History")
+            .with_title(tr("Snipping Tool UL \u{2014} History"))
             .with_inner_size(winit::dpi::LogicalSize::new(
                 snipping_tool_ul::history_ui::WIN_W,
                 snipping_tool_ul::history_ui::WIN_H,
@@ -1388,9 +1497,18 @@ impl App {
         let Some(window) = &self.overlay_window else {
             return;
         };
-        let others_open = self.settings_window.is_some()
-            || self.history_window.is_some()
-            || self.about_window.is_some()
+        // Windows hidden for a snip stay alive but are not in the way; only
+        // a visible one may hold the editor back from "on top".
+        let shown = |window: &winit::window::Window| window.is_visible().unwrap_or(true);
+        let others_open = self
+            .settings_window
+            .as_ref()
+            .is_some_and(|w| shown(&w.window))
+            || self
+                .history_window
+                .as_ref()
+                .is_some_and(|w| shown(&w.window))
+            || self.about_window.as_ref().is_some_and(|w| shown(&w.window))
             || self.save_dialog_pending;
         window.set_window_level(snipping_tool_ul::ui::editor_window_level(
             self.config.general.editor_on_top,
@@ -1455,7 +1573,7 @@ impl App {
             if let Err(e) = saved {
                 let _ = proxy.send_event(UserEvent::Status {
                     revision,
-                    message: format!("Auto-save failed: {e}"),
+                    message: trf("Auto-save failed: {e}", &[("e", &e)]),
                     upload_done: false,
                 });
             }
@@ -1492,7 +1610,7 @@ impl App {
                         revision,
                         succeeded: false,
                         close_on_success,
-                        message: "Copy stopped unexpectedly. Image kept; retry Copy.".into(),
+                        message: tr("Copy stopped unexpectedly. Image kept; retry Copy.").into(),
                     },
                 );
                 // Frees the unflattened crop before the clipboard encode.
@@ -1505,10 +1623,13 @@ impl App {
                                 annotations,
                                 sequence,
                             });
-                            (true, "Copied to clipboard".into())
+                            (true, tr("Copied to clipboard").into())
                         }
-                        Ok(None) => (false, "A newer clipboard request was kept.".into()),
-                        Err(e) => (false, format!("Copy failed: {e}. Click Copy to retry.")),
+                        Ok(None) => (false, tr("A newer clipboard request was kept.").into()),
+                        Err(e) => (
+                            false,
+                            trf("Copy failed: {e}. Click Copy to retry.", &[("e", &e)]),
+                        ),
                     };
                 ready.send(UserEvent::ExportFinished {
                     copy_done: true,
@@ -1523,7 +1644,7 @@ impl App {
                 }
             });
         } else {
-            self.report_export_preparation_failure("Copy failed");
+            self.report_export_preparation_failure(tr("Copy failed"));
         }
     }
 
@@ -1537,7 +1658,7 @@ impl App {
             None
         };
         let Some((pixels, w, h)) = data else {
-            self.report_export_preparation_failure("Drag failed");
+            self.report_export_preparation_failure(tr("Drag failed"));
             return;
         };
         let result = snipping_tool_ul::drag_out::drag_image(&pixels, w, h);
@@ -1596,7 +1717,9 @@ impl App {
             // is picked. Say so instead of silently dropping the choice.
             let _ = Notification::new()
                 .summary("Snipping Tool UL")
-                .body("The capture was closed before a file was chosen. Nothing was saved.")
+                .body(tr(
+                    "The capture was closed before a file was chosen. Nothing was saved.",
+                ))
                 .timeout(4000)
                 .show();
             None
@@ -1616,7 +1739,7 @@ impl App {
                             let _ = snipping_tool_ul::history::save_to_history_from_file(&path);
                         }
                         tracing::info!("Saved to {}", path.display());
-                        (true, format!("Saved to {}", path.display()))
+                        (true, trf("Saved to {path}", &[("path", &path.display())]))
                     }
                     Err(e) => {
                         tracing::error!("Save failed: {e}");
@@ -1624,12 +1747,18 @@ impl App {
                         // it must not hide failure of a save already accepted.
                         let _ = Notification::new()
                             .summary("Snipping Tool UL")
-                            .body(&format!("Could not save to {}: {e}", path.display()))
+                            .body(&trf(
+                                "Could not save to {path}: {e}",
+                                &[("path", &path.display()), ("e", &e)],
+                            ))
                             .timeout(5000)
                             .show();
                         (
                             false,
-                            format!("Save failed: {e}. Image kept; click Save to retry."),
+                            trf(
+                                "Save failed: {e}. Image kept; click Save to retry.",
+                                &[("e", &e)],
+                            ),
                         )
                     }
                 };
@@ -1642,7 +1771,7 @@ impl App {
                 });
             });
         } else {
-            self.report_export_preparation_failure("Save failed");
+            self.report_export_preparation_failure(tr("Save failed"));
         }
     }
 
@@ -1695,7 +1824,10 @@ impl App {
                     self.set_upload_feedback(UploadFeedback::Cooldown(seconds));
                     let _ = self.proxy.send_event(UserEvent::Status {
                         revision: self.image_revision,
-                        message: format!("Please wait {seconds}s before another upload."),
+                        message: trf(
+                            "Please wait {seconds}s before another upload.",
+                            &[("seconds", &seconds)],
+                        ),
                         upload_done: false,
                     });
                     return;
@@ -1736,9 +1868,9 @@ impl App {
             if let AppState::Capturing(ref mut o) = self.state {
                 o.show_toast(
                     if cached.is_some() {
-                        "Copying existing link...".into()
+                        tr("Copying existing link...").into()
                     } else {
-                        format!("Uploading to {host}...")
+                        trf("Uploading to {host}...", &[("host", &host)])
                     },
                     60000,
                 );
@@ -1762,9 +1894,9 @@ impl App {
                         url: None,
                         reused,
                         feedback: UploadFeedback::Failed(
-                            "The request stopped unexpectedly.".into(),
+                            tr("The request stopped unexpectedly.").into(),
                         ),
-                        message: "Upload stopped unexpectedly. Image kept; click Retry.".into(),
+                        message: tr("Upload stopped unexpectedly. Image kept; click Retry.").into(),
                     },
                 );
                 let result = cached.map(Ok).unwrap_or_else(|| {
@@ -1776,10 +1908,7 @@ impl App {
                 let feedback = match result {
                     Ok(url) => {
                         let copied = snipping_tool_ul::clipboard_queue::run(ticket, || {
-                            arboard::Clipboard::new()
-                                .map_err(|e| e.to_string())?
-                                .set_text(&url)
-                                .map_err(|e| e.to_string())
+                            snipping_tool_ul::clipboard_text::set_text(&url)
                         })
                         .map_err(|_| ());
                         UploadFeedback::completed(url, copied, reused)
@@ -1800,10 +1929,10 @@ impl App {
             let message = if let AppState::Capturing(ref o) = self.state {
                 o.export_failure_message()
             } else {
-                "There is no image to upload."
+                tr("There is no image to upload.")
             };
             self.set_upload_feedback(UploadFeedback::Failed(message.into()));
-            self.report_export_preparation_failure("Upload failed");
+            self.report_export_preparation_failure(tr("Upload failed"));
         }
     }
 
@@ -1834,7 +1963,7 @@ impl App {
                     UserEvent::OcrFinished {
                         operation,
                         revision,
-                        message: "OCR stopped unexpectedly. Image kept; retry OCR.".into(),
+                        message: tr("OCR stopped unexpectedly. Image kept; retry OCR.").into(),
                         succeeded: false,
                         close_on_success,
                     },
@@ -1848,27 +1977,34 @@ impl App {
                             snipping_tool_ul::ocr::shutdown_requested,
                             || {
                                 if snipping_tool_ul::ocr::shutdown_requested() {
-                                    return Err("OCR cancelled during shutdown".into());
+                                    return Err(tr("OCR cancelled during shutdown").into());
                                 }
-                                arboard::Clipboard::new()
-                                    .map_err(|e| e.to_string())?
-                                    .set_text(&text)
-                                    .map_err(|e| e.to_string())
+                                snipping_tool_ul::clipboard_text::set_text(&text)
                             },
                         ) {
-                            Ok(true) => (true, format!("OCR copied {char_count} characters")),
-                            Ok(false) => {
-                                (false, "OCR finished; newer clipboard content kept".into())
-                            }
+                            Ok(true) => (
+                                true,
+                                trf("OCR copied {count} characters", &[("count", &char_count)]),
+                            ),
+                            Ok(false) => (
+                                false,
+                                tr("OCR finished; newer clipboard content kept").into(),
+                            ),
                             Err(e) => (
                                 false,
-                                format!("OCR clipboard copy failed: {e}. Image kept; retry OCR."),
+                                trf(
+                                    "OCR clipboard copy failed: {e}. Image kept; retry OCR.",
+                                    &[("e", &e)],
+                                ),
                             ),
                         }
                     }
                     Err(e) => {
                         tracing::error!("OCR failed: {e}");
-                        (false, format!("OCR failed: {e}. Image kept; retry OCR."))
+                        (
+                            false,
+                            trf("OCR failed: {e}. Image kept; retry OCR.", &[("e", &e)]),
+                        )
                     }
                 };
                 ready.send(UserEvent::OcrFinished {
@@ -1890,7 +2026,7 @@ impl App {
         let Some(operation) = self.ocr_flight.start() else {
             if let AppState::Capturing(ref mut o) = self.state {
                 o.show_toast(
-                    "Text recognition is still running. Try again in a moment.".into(),
+                    tr("Text recognition is still running. Try again in a moment.").into(),
                     5000,
                 );
                 self.needs_redraw = true;
@@ -1915,7 +2051,7 @@ impl App {
             let _ = worker.join();
         }
         if let AppState::Capturing(ref mut o) = self.state {
-            o.show_toast("Looking for private info...".into(), 30000);
+            o.show_toast(tr("Looking for private info...").into(), 30000);
         }
         self.ocr_worker = Some(std::thread::spawn(move || {
             let event = |result| UserEvent::RedactFinished {
@@ -1927,7 +2063,7 @@ impl App {
             };
             let mut ready = ReadyGuard::new(
                 proxy,
-                event(Err("OCR stopped unexpectedly. Try again.".into())),
+                event(Err(tr("OCR stopped unexpectedly. Try again.").into())),
             );
             let result = snipping_tool_ul::ocr::find_words_owned(pixels, w, h)
                 .map(|words| (words.len(), snipping_tool_ul::redact::private_areas(&words)));
@@ -1971,7 +2107,7 @@ impl App {
                 {
                     o.export_failure_message()
                 } else {
-                    "Could not create the pin. Your image is still here; try again."
+                    tr("Could not create the pin. Your image is still here; try again.")
                 };
                 o.show_toast(message.into(), 8000);
                 self.needs_redraw = true;
@@ -2088,7 +2224,8 @@ impl App {
     }
 
     fn render_preview(&mut self) {
-        if !self.needs_redraw {
+        let stroke = std::mem::take(&mut self.stroke_redraw);
+        if !self.needs_redraw && !stroke {
             return;
         }
         let Some(window) = self.overlay_window.as_ref() else {
@@ -2104,6 +2241,7 @@ impl App {
             (p.width(), p.height()) != (size.width, size.height)
         }) {
             self.preview_frame = tiny_skia::Pixmap::new(size.width, size.height);
+            self.preview_presented = false;
         }
         let (Some(frame), Some(surface), AppState::Capturing(overlay)) = (
             &mut self.preview_frame,
@@ -2113,8 +2251,32 @@ impl App {
             self.needs_redraw = false;
             return;
         };
-        self.editor_ui.header.copied =
-            overlay.clipboard_current(snipping_tool_ul::export::clipboard_sequence());
+        let copied = overlay.clipboard_current(snipping_tool_ul::export::clipboard_sequence());
+        // A pointer move that only extended a mark: repaint and upload just
+        // the area the mark covers. Anything else asked for a full frame.
+        // An expired toast is cleared by the controls, so it needs a full frame.
+        let toast_live = overlay.toast_until.is_none_or(|t| t > Instant::now());
+        if !self.needs_redraw
+            && self.preview_presented
+            && toast_live
+            && copied == self.editor_ui.header.copied
+            && self.editor_ui.leaves_canvas_clear()
+            && surface.uses_glass()
+        {
+            if let Some(area) =
+                self.preview_renderer
+                    .draw_stroke(overlay, frame, &self.editor_view, dpi)
+            {
+                match surface.present_region(frame, area) {
+                    Ok(()) => return,
+                    Err(e) => {
+                        tracing::debug!("Partial present failed, drawing a full frame: {e}");
+                    }
+                }
+            }
+        }
+        self.preview_presented = false;
+        self.editor_ui.header.copied = copied;
         self.editor_ui.draw_base(frame, dpi as f32);
         self.preview_renderer
             .draw(overlay, frame, &self.editor_view, dpi);
@@ -2134,22 +2296,40 @@ impl App {
             tracing::error!("Editor present failed: {e}");
             // Leaving the flag set would retry every 8 ms until the next input.
             self.needs_redraw = false;
+            // A hidden window gets no paint requests, so a failed first frame
+            // left the editor invisible for good. Shown, its paint request
+            // draws it again.
+            if !window.is_visible().unwrap_or(true) {
+                window.set_visible(true);
+                window.request_redraw();
+            }
             return;
         }
         if !window.is_visible().unwrap_or(true) {
             window.set_visible(true);
         }
+        self.preview_presented = true;
         self.needs_redraw = false;
+    }
+
+    /// A full frame or a stroke-only frame is waiting to be drawn.
+    fn redraw_pending(&self) -> bool {
+        self.needs_redraw || self.stroke_redraw
     }
 
     fn render(&mut self) {
         if self.picker_active || self.countdown.is_some() || self.capture_at.is_some() {
             self.needs_redraw = false;
+            self.stroke_redraw = false;
             return;
         }
         if self.is_preview {
             self.render_preview();
             return;
+        }
+        // Only the editor draws partial frames.
+        if std::mem::take(&mut self.stroke_redraw) {
+            self.needs_redraw = true;
         }
         if !self.needs_redraw {
             return;
@@ -2402,6 +2582,8 @@ impl ApplicationHandler<UserEvent> for App {
                 tracing::warn!("Exiting with OCR clipboard work still finishing");
             }
         }
+        // Linux: hands the last copy to a clipboard manager, if one runs.
+        snipping_tool_ul::clipboard_text::release();
         // Auto-save and history writers run detached; a `capture` CLI run or
         // Quit right after Save must not kill them mid-file.
         snipping_tool_ul::background::join_all_until(deadline);
@@ -2445,9 +2627,9 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 let message = match result {
-                    Ok((0, _)) => "No text recognized in this snip".to_string(),
+                    Ok((0, _)) => tr("No text recognized in this snip").to_string(),
                     Ok((_, areas)) if areas.is_empty() => {
-                        "No emails, long numbers or keys found".to_string()
+                        tr("No emails, long numbers or keys found").to_string()
                     }
                     Ok((_, areas)) => {
                         // Indices below assume no text is mid-edit.
@@ -2471,18 +2653,21 @@ impl ApplicationHandler<UserEvent> for App {
                                 })
                                 .collect(),
                         );
-                        format!(
-                            "Hid {count} private detail{}.{} Ctrl+Z undoes it.",
-                            if count == 1 { "" } else { "s" },
-                            // The clipboard still has the unhidden snip.
-                            if copied_before {
-                                " Press Ctrl+C to copy the hidden version."
-                            } else {
-                                ""
-                            }
-                        )
+                        let mut message = if count == 1 {
+                            tr("Hid 1 private detail.").to_string()
+                        } else {
+                            trf("Hid {count} private details.", &[("count", &count)])
+                        };
+                        // The clipboard still has the unhidden snip.
+                        if copied_before {
+                            message.push(' ');
+                            message.push_str(tr("Press Ctrl+C to copy the hidden version."));
+                        }
+                        message.push(' ');
+                        message.push_str(tr("Ctrl+Z undoes it."));
+                        message
                     }
-                    Err(e) => format!("Hide private info failed: {e}"),
+                    Err(e) => trf("Hide private info failed: {e}", &[("e", &e)]),
                 };
                 o.show_toast(message.clone(), 8000);
                 self.editor_ui.header.status = message;
@@ -2571,8 +2756,10 @@ impl ApplicationHandler<UserEvent> for App {
                             event_loop,
                             UserEvent::Status {
                                 revision: self.image_revision,
-                                message: "Capture changed. Click Save again for the current image."
-                                    .into(),
+                                message: tr(
+                                    "Capture changed. Click Save again for the current image.",
+                                )
+                                .into(),
                                 upload_done: false,
                             },
                         );
@@ -2581,7 +2768,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::IntegrationReady(result) => {
                 self.integration_pending = false;
-                self.integration_status=match result {Ok(_)=>"Installed. Search Start for Snipping Tool. Restart UL to use the installed copy.".into(),Err(e)=>format!("Could not finish: {e}")};
+                self.integration_status=match result {Ok(_)=>tr("Installed. Search Start for Snipping Tool. Restart UL to use the installed copy.").into(),Err(e)=>trf("Could not finish: {e}", &[("e", &e)])};
                 if let Some(sw) = &mut self.settings_window {
                     sw.integration_pending = false;
                     sw.integration_status = self.integration_status.clone();
@@ -2666,8 +2853,9 @@ impl ApplicationHandler<UserEvent> for App {
                             tracing::error!("Clipboard copy failed: {error}");
                             let _ = Notification::new()
                                 .summary("Snipping Tool UL")
-                                .body(&format!(
-                                    "Copy failed: {error}. Use Copy in the preview to retry."
+                                .body(&trf(
+                                    "Copy failed: {error}. Use Copy in the preview to retry.",
+                                    &[("error", &error)],
                                 ))
                                 .show();
                         }
@@ -2707,7 +2895,7 @@ impl ApplicationHandler<UserEvent> for App {
                             tracing::error!("Preview failed: {error}");
                             let _ = Notification::new()
                                 .summary("Snipping Tool UL")
-                                .body(&format!("Preview failed: {error}"))
+                                .body(&trf("Preview failed: {error}", &[("error", &error)]))
                                 .show();
                             if self.cli_only {
                                 event_loop.exit();
@@ -2725,7 +2913,7 @@ impl ApplicationHandler<UserEvent> for App {
                         tracing::error!("Capture failed: {error}");
                         let _ = Notification::new()
                             .summary("Snipping Tool UL")
-                            .body(&format!("Capture failed: {error}"))
+                            .body(&trf("Capture failed: {error}", &[("error", &error)]))
                             .show();
                         if self.cli_only {
                             event_loop.exit();
@@ -2743,14 +2931,24 @@ impl ApplicationHandler<UserEvent> for App {
 
         if !self.cli_only {
             if self.tray.is_none() {
-                match tray::create_tray() {
-                    Ok(t) => {
-                        tracing::info!("Tray icon created");
-                        t.update_capture_hotkey(self.registered_hotkey.as_deref());
-                        self.tray = Some(t);
-                    }
-                    Err(e) => {
-                        tracing::error!("Failed to create tray icon: {e}");
+                // tray-icon builds its Linux menu with GTK, which must be
+                // initialised first; without it the tray failed or froze.
+                #[cfg(target_os = "linux")]
+                let gtk_ready = gtk::init().is_ok();
+                #[cfg(not(target_os = "linux"))]
+                let gtk_ready = true;
+                if !gtk_ready {
+                    tracing::error!("GTK could not start; running without a tray icon");
+                } else {
+                    match tray::create_tray() {
+                        Ok(t) => {
+                            tracing::info!("Tray icon created");
+                            t.update_capture_hotkey(self.registered_hotkey.as_deref());
+                            self.tray = Some(t);
+                        }
+                        Err(e) => {
+                            tracing::error!("Failed to create tray icon: {e}");
+                        }
                     }
                 }
             }
@@ -2923,16 +3121,15 @@ impl ApplicationHandler<UserEvent> for App {
                                     h.model.draft.pop();
                                 }
                                 Key::Character(c)
-                                    if self.modifiers.control_key()
+                                    if shortcut_key(self.modifiers)
                                         && c.eq_ignore_ascii_case("v") =>
                                 {
-                                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                        if let Ok(text) = clipboard.get_text() {
-                                            h.model.append(&text);
-                                        }
+                                    if let Some(text) = snipping_tool_ul::clipboard_text::get_text()
+                                    {
+                                        h.model.append(&text);
                                     }
                                 }
-                                Key::Character(_) if self.modifiers.control_key() => {}
+                                Key::Character(_) if shortcut_key(self.modifiers) => {}
                                 Key::Character(c) => h.model.append(c),
                                 _ => {}
                             }
@@ -3131,17 +3328,17 @@ impl ApplicationHandler<UserEvent> for App {
                                 if self.integration_pending {
                                     return;
                                 }
-                                let answer=rfd::MessageDialog::new().set_title("Use Snipping Tool UL in Start search?")
-                                    .set_description("Install UL for your account and remove Microsoft's Snipping Tool for this account? UL will be named Snipping Tool in Start. Microsoft can be restored from the Store. Win+Shift+S is not remapped; use your configured capture hotkey.")
+                                let answer=rfd::MessageDialog::new().set_title(tr("Use Snipping Tool UL in Start search?"))
+                                    .set_description(tr("Install UL for your account and remove Microsoft's Snipping Tool for this account? UL will be named Snipping Tool in Start. Microsoft can be restored from the Store. Win+Shift+S is not remapped; use your configured capture hotkey."))
                                     .set_buttons(rfd::MessageButtons::YesNo).show();
                                 if answer == rfd::MessageDialogResult::Yes {
                                     self.integration_pending = true;
                                     self.integration_status =
-                                        "Installing and updating Start...".into();
+                                        tr("Installing and updating Start...").into();
                                     if let Some(sw) = &mut self.settings_window {
                                         sw.integration_pending = true;
                                         sw.integration_status =
-                                            "Installing and updating Start...".into();
+                                            tr("Installing and updating Start...").into();
                                         sw.window.request_redraw();
                                     }
                                     let proxy = self.proxy.clone();
@@ -3446,11 +3643,11 @@ impl ApplicationHandler<UserEvent> for App {
                                 self.editor_ui.size_select_all = false;
                             }
                             Key::Character(c)
-                                if self.modifiers.control_key() && c.eq_ignore_ascii_case("a") =>
+                                if shortcut_key(self.modifiers) && c.eq_ignore_ascii_case("a") =>
                             {
                                 self.editor_ui.size_select_all = true;
                             }
-                            Key::Character(c) if !self.modifiers.control_key() => {
+                            Key::Character(c) if !shortcut_key(self.modifiers) => {
                                 if self.editor_ui.size_select_all {
                                     draft.clear();
                                     self.editor_ui.size_select_all = false;
@@ -3672,7 +3869,7 @@ impl ApplicationHandler<UserEvent> for App {
                     WindowEvent::KeyboardInput { event, .. }
                         if event.state == ElementState::Pressed
                             && !o.text_input_active
-                            && !self.modifiers.control_key()
+                            && !shortcut_key(self.modifiers)
                             && matches!(
                                 event.logical_key,
                                 Key::Named(NamedKey::Tab)
@@ -3869,7 +4066,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
 
                 if self.is_preview
-                    && self.modifiers.control_key()
+                    && shortcut_key(self.modifiers)
                     && matches!(&event.logical_key,Key::Character(c) if c=="0")
                     && !overlay.text_input_active
                 {
@@ -3887,17 +4084,15 @@ impl ApplicationHandler<UserEvent> for App {
                     if !overlay.text_preedit.is_empty() {
                         return;
                     }
-                    let ctrl = self.modifiers.control_key();
+                    let ctrl = shortcut_key(self.modifiers);
                     match &event.logical_key {
                         Key::Character(ch) if ctrl && ch.as_str().eq_ignore_ascii_case("v") => {
                             // Ctrl+V: paste clipboard text into the buffer
-                            if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                if let Ok(text) = clipboard.get_text() {
-                                    // Single-line annotation — fold newlines
-                                    let text = text.replace(['\r', '\n'], " ");
-                                    overlay.text_input_buffer.push_str(&text);
-                                    self.needs_redraw = true;
-                                }
+                            if let Some(text) = snipping_tool_ul::clipboard_text::get_text() {
+                                // Single-line annotation — fold newlines
+                                let text = text.replace(['\r', '\n'], " ");
+                                overlay.text_input_buffer.push_str(&text);
+                                self.needs_redraw = true;
                             }
                         }
                         Key::Character(_) if ctrl => {
@@ -3985,7 +4180,7 @@ impl ApplicationHandler<UserEvent> for App {
                         return;
                     }
                     Key::Character(ch) => {
-                        let ctrl = self.modifiers.control_key();
+                        let ctrl = shortcut_key(self.modifiers);
                         let shift = self.modifiers.shift_key();
                         // Compare case-insensitively so Caps Lock / Shift don't
                         // break shortcuts ("Z" vs "z"); redo is decided by the
@@ -4095,6 +4290,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
+                let redraw_before = self.needs_redraw;
                 self.editor_pointer = (position.x, position.y);
                 let pos = if self.is_preview {
                     let window = self.overlay_window.as_ref().unwrap();
@@ -4268,9 +4464,34 @@ impl ApplicationHandler<UserEvent> for App {
                     window.set_cursor(cursor);
                 }
 
-                // Always redraw on mouse move for tooltips and cursor feedback
-                // (60fps cap prevents this from being wasteful)
-                self.needs_redraw = true;
+                // In the editor, a move that only extends a mark being drawn
+                // repaints just that mark's area, unless something else
+                // already asked for a full frame.
+                let stroke_only = self.is_preview
+                    && !redraw_before
+                    && !overlay.is_selecting
+                    && overlay.drag_zone.is_none()
+                    && matches!(
+                        overlay.active_tool,
+                        ToolKind::Arrow
+                            | ToolKind::Rectangle
+                            | ToolKind::RoundedRect
+                            | ToolKind::Circle
+                            | ToolKind::Line
+                            | ToolKind::Measurement
+                            | ToolKind::Pencil
+                            | ToolKind::Highlight
+                            | ToolKind::Pixelate
+                    )
+                    && overlay.in_progress().is_some();
+                if stroke_only {
+                    self.needs_redraw = false;
+                    self.stroke_redraw = true;
+                } else {
+                    // Always redraw on mouse move for tooltips and cursor
+                    // feedback (60fps cap prevents this from being wasteful)
+                    self.needs_redraw = true;
+                }
             }
 
             WindowEvent::MouseInput {
@@ -4682,7 +4903,7 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
 
-        if self.needs_redraw {
+        if self.redraw_pending() {
             if let Some(w) = &self.overlay_window {
                 w.request_redraw();
             }
@@ -4690,6 +4911,12 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if self.tray.is_some() {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        }
         self.process_tray_events(event_loop);
         self.sync_ime();
 
@@ -4741,7 +4968,7 @@ impl ApplicationHandler<UserEvent> for App {
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(capture_time));
             }
-        } else if !self.needs_redraw {
+        } else if !self.redraw_pending() {
             // Wake exactly at toast expiry to clear it — don't re-render before
             if let AppState::Capturing(ref overlay) = self.state {
                 if let Some(until) = overlay.toast_until {
@@ -4766,7 +4993,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         // Frame rate cap: only render if enough time has passed since last frame
-        if self.needs_redraw {
+        if self.redraw_pending() {
             let now = Instant::now();
             let elapsed = now.duration_since(self.last_render);
             if elapsed >= FRAME_INTERVAL {
@@ -4791,12 +5018,15 @@ impl ApplicationHandler<UserEvent> for App {
             self.capture_at,
             toast,
             self.editor_ui.header.flash_until,
-            self.needs_redraw
+            self.redraw_pending()
                 .then_some(self.last_render + FRAME_INTERVAL),
             self.settings_window
                 .as_ref()
                 .is_some_and(|sw| sw.browse_pending())
                 .then_some(now + Duration::from_millis(100)),
+            // Linux: the tray menu is GTK, which only reacts while pumped.
+            (cfg!(target_os = "linux") && self.tray.is_some())
+                .then_some(now + Duration::from_millis(150)),
         ]);
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
 
@@ -4872,7 +5102,7 @@ fn run_tray_app(config: Config, show_home: bool) {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
-            snipping_tool_ul::installer::show_error(&format!("Failed to start: {e}"));
+            snipping_tool_ul::installer::show_error(&trf("Failed to start: {e}", &[("e", &e)]));
             std::process::exit(1);
         }
     };
@@ -4910,7 +5140,7 @@ fn run_tray_app(config: Config, show_home: bool) {
     let mut app = App::new(config, proxy);
     app.show_home_on_start = show_home;
     if let Err(e) = event_loop.run_app(&mut app) {
-        snipping_tool_ul::installer::show_error(&format!("Event loop error: {e}"));
+        snipping_tool_ul::installer::show_error(&trf("Event loop error: {e}", &[("e", &e)]));
         std::process::exit(1);
     }
 }
@@ -4919,7 +5149,7 @@ fn run_tray_app_with_immediate_capture(config: Config) {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
-            snipping_tool_ul::installer::show_error(&format!("Failed to start: {e}"));
+            snipping_tool_ul::installer::show_error(&trf("Failed to start: {e}", &[("e", &e)]));
             std::process::exit(1);
         }
     };
@@ -4927,7 +5157,7 @@ fn run_tray_app_with_immediate_capture(config: Config) {
     app.immediate_capture = true;
     app.cli_only = true;
     if let Err(e) = event_loop.run_app(&mut app) {
-        snipping_tool_ul::installer::show_error(&format!("Event loop error: {e}"));
+        snipping_tool_ul::installer::show_error(&trf("Event loop error: {e}", &[("e", &e)]));
         std::process::exit(1);
     }
 }
@@ -4947,6 +5177,7 @@ fn run_cli_capture(
     if !clipboard && save.is_none() && region.is_none() {
         tracing::info!("Opening interactive capture...");
         let config = Config::load();
+        snipping_tool_ul::i18n::set_language(&config.general.language);
         run_tray_app_with_immediate_capture(config);
         return;
     }
@@ -5089,6 +5320,7 @@ fn main() {
         None => {
             // This app is distributed as a portable build.
             let config = Config::load();
+            snipping_tool_ul::i18n::set_language(&config.general.language);
             tracing::info!(
                 "Config loaded: hotkey={}, color={}, thickness={}",
                 config.hotkey.capture,

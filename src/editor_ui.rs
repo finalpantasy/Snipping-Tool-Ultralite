@@ -1,6 +1,7 @@
 //! Editor chrome is drawn in viewport coordinates, independently of capture pixels.
 use crate::{
     geometry::Point,
+    i18n::{n_, tr},
     launcher::{Action, Menu, Model, Target},
     overlay::toolbar::{ButtonAction, BUTTONS},
     state::OverlayState,
@@ -11,40 +12,61 @@ pub const MIN_HEIGHT: u32 = 390;
 pub const PRIMARY: [usize; 7] = [6, 7, 9, 1, 2, 10, 0];
 /// Tools-menu slot for "Hide private info", which has no toolbar button.
 const REDACT: usize = usize::MAX;
+/// Font size that fits `text` in `width`: shrinks from `size` down to 9.
+fn fit_size(text: &str, size: f32, width: f32) -> f32 {
+    let natural = ui::measure(text, size);
+    if natural <= width {
+        size
+    } else {
+        (size * width / natural).max(9.)
+    }
+}
+/// A label under a toolbar icon: shrinks to 8.5 px, then ends in an ellipsis,
+/// so long translations never run into the next label.
+fn slot_label(text: &str, size: f32, width: f32) -> (String, f32) {
+    let size = fit_size(text, size, width).max(8.5);
+    if ui::measure(text, size) <= width {
+        return (text.to_string(), size);
+    }
+    let mut out = text.to_string();
+    while !out.is_empty() && ui::measure(&format!("{out}…"), size) > width {
+        out.pop();
+    }
+    (format!("{}…", out.trim_end()), size)
+}
 fn tool_label(i: usize) -> &'static str {
     match i {
-        0 => "Select",
-        2 => "Box",
-        4 => "Rounded box",
-        7 => "Highlight",
-        11 => "Number steps",
-        12 => "Pick a color",
-        13 => "Measure",
-        19 => "Extract text",
-        21 => "Pin on screen",
-        _ => BUTTONS[i]
-            .tooltip
-            .split(" (")
-            .next()
-            .unwrap_or(BUTTONS[i].tooltip),
+        0 => tr("Select"),
+        2 => tr("Box"),
+        4 => tr("Rounded box"),
+        7 => tr("Highlight"),
+        11 => tr("Number steps"),
+        12 => tr("Pick a color"),
+        13 => tr("Measure"),
+        19 => tr("Extract text"),
+        21 => tr("Pin on screen"),
+        _ => {
+            let tooltip = tr(BUTTONS[i].tooltip);
+            tooltip.split(" (").next().unwrap_or(tooltip)
+        }
     }
 }
 fn tool_hints(config: &crate::config::Config) -> Vec<String> {
     let descriptions = [
-        "select or move an annotation",
-        "draw an arrow",
-        "draw a rectangle",
-        "draw a circle",
-        "draw a rounded rectangle",
-        "draw a line",
-        "draw freehand",
-        "highlight a detail",
-        "dim everything around a detail",
-        "add text",
-        "obscure image details",
-        "add numbered steps",
-        "sample a color from the image",
-        "measure a distance in pixels",
+        n_("select or move an annotation"),
+        n_("draw an arrow"),
+        n_("draw a rectangle"),
+        n_("draw a circle"),
+        n_("draw a rounded rectangle"),
+        n_("draw a line"),
+        n_("draw freehand"),
+        n_("highlight a detail"),
+        n_("dim everything around a detail"),
+        n_("add text"),
+        n_("obscure image details"),
+        n_("add numbered steps"),
+        n_("sample a color from the image"),
+        n_("measure a distance in pixels"),
     ];
     config
         .shortcuts
@@ -52,7 +74,12 @@ fn tool_hints(config: &crate::config::Config) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(i, (_, label, key))| {
-            format!("{} ({}): {}", label, key.to_uppercase(), descriptions[i])
+            format!(
+                "{} ({}): {}",
+                tr(label),
+                key.to_uppercase(),
+                tr(descriptions[i])
+            )
         })
         .collect()
 }
@@ -423,6 +450,14 @@ impl EditorUi {
     pub fn release_frame_cache(&mut self) {
         *self.base_cache.get_mut() = None;
     }
+    /// True when `draw_controls` paints nothing over the canvas well: no menu,
+    /// tooltip, focus ring or upload popover is showing. Only then may a
+    /// stroke frame repaint part of the canvas without redrawing the controls.
+    pub fn leaves_canvas_clear(&self) -> bool {
+        self.header.menu == Menu::None
+            && self.header.hovered.is_none()
+            && !self.header.upload_feedback.visible()
+    }
     pub fn draw_controls(
         &self,
         p: &mut tiny_skia::Pixmap,
@@ -442,16 +477,16 @@ impl EditorUi {
         let cy = h - 130.;
         let label = if state.size_kind() == crate::editing::SizeKind::None {
             match state.active_tool {
-                crate::tools::ToolKind::Highlight => "Drag a box over words",
-                crate::tools::ToolKind::Eyedropper => "Click image to pick a color",
-                crate::tools::ToolKind::Measurement => "Drag to measure",
+                crate::tools::ToolKind::Highlight => tr("Drag a box over words"),
+                crate::tools::ToolKind::Eyedropper => tr("Click image to pick a color"),
+                crate::tools::ToolKind::Measurement => tr("Drag to measure"),
                 crate::tools::ToolKind::Select => {
-                    "Select an annotation · Drag to move · Corners resize"
+                    tr("Select an annotation · Drag to move · Corners resize")
                 }
-                _ => "Drag a box to spotlight",
+                _ => tr("Drag a box to spotlight"),
             }
         } else {
-            state.size_kind().label()
+            tr(state.size_kind().label())
         };
         if state.size_kind() == crate::editing::SizeKind::None {
             c.centered_in(Rect::new(18., cy, w - 36., 30.), label, 12., ui::muted());
@@ -513,17 +548,19 @@ impl EditorUi {
             0.62,
         );
         // Meaningful names stay visible; hover/focus adds shortcuts and consequences.
-        for (x, label) in [
-            (25., "Undo"),
-            (62., "Redo"),
-            (466., "Color"),
-            (522., "Tools"),
-            (578., "Zoom"),
+        // Undo and Redo sit 37 pixels apart, the others 56: labels stay inside their slot.
+        for (x, label, room) in [
+            (25., tr("Undo"), 36.),
+            (62., tr("Redo"), 36.),
+            (466., tr("Color"), 54.),
+            (522., tr("Tools"), 54.),
+            (578., tr("Zoom"), 54.),
         ] {
+            let (label, size) = slot_label(label, 10.5, room);
             c.centered_in(
                 Rect::new(tx + x - 24., ty + 36., 48., 16.),
-                label,
-                10.5,
+                &label,
+                size,
                 ui::muted(),
             );
         }
@@ -555,10 +592,11 @@ impl EditorUi {
                 continue;
             }
             let x = tx + 103. + n as f32 * 45.;
+            let (label, size) = slot_label(tool_label(*i), 10.5, 44.);
             c.centered_in(
                 Rect::new(x - 5.5, ty + 36., 45., 16.),
-                tool_label(*i),
-                10.5,
+                &label,
+                size,
                 ui::muted(),
             );
             let selected = BUTTONS[*i].action == ButtonAction::Tool(state.active_tool);
@@ -611,13 +649,13 @@ impl EditorUi {
             .as_deref()
             .unwrap_or(&self.header.status);
         // A copy message must not outlive the copy it describes.
-        let stale = !self.header.copied && status.starts_with("Copied");
+        let stale = !self.header.copied && is_copy_message(status);
         let status = if stale {
-            "Not on the clipboard yet: press Ctrl+C"
+            tr("Not on the clipboard yet: press Ctrl+C")
         } else {
             status
         };
-        let failed = status.contains("failed");
+        let failed = is_failure_message(status);
         if !status.trim().is_empty() {
             let (icon, color) = if failed {
                 ("more", (232, 162, 147))
@@ -645,9 +683,9 @@ impl EditorUi {
         let tw = ui::measure(&size, 11. * dpi) / dpi;
         c.label(w - 22. - tw, h - 25., &size, 11., ui::muted());
         let help = if state.active_tool == crate::tools::ToolKind::Select {
-            "Scroll to zoom · Hold Space and click-drag to pan · Tap Space to fit"
+            tr("Scroll to zoom · Hold Space and click-drag to pan · Tap Space to fit")
         } else {
-            "Scroll to zoom · Hold Space and click-drag to pan"
+            tr("Scroll to zoom · Hold Space and click-drag to pan")
         };
         let hw = ui::measure(help, 10.5 * dpi) / dpi;
         let status_w = if status.trim().is_empty() {
@@ -678,7 +716,7 @@ impl EditorUi {
                     c.round(t.rect, 4., ui::muted(), 0.1);
                 }
                 let label = match t.action {
-                    Action::DeleteAnnotation => "Delete annotation",
+                    Action::DeleteAnnotation => tr("Delete annotation"),
                     _ => "",
                 };
                 c.label(t.rect.x + 12., t.rect.y + 7., label, 13., ui::ink());
@@ -709,7 +747,7 @@ impl EditorUi {
                 );
                 if self.header.menu == Menu::Tools {
                     for (label, annotation) in
-                        [("More annotations", true), ("Image actions", false)]
+                        [(tr("More annotations"), true), (tr("Image actions"), false)]
                     {
                         if let Some(t) = items.iter().find(
                             |t| matches!(t.action, Action::Button(i) if (i < 14) == annotation),
@@ -726,7 +764,14 @@ impl EditorUi {
                         let def = &BUTTONS[i];
                         if let Some(icon) = def.icon {
                             c.icon(icon, t.rect.x + 10., t.rect.y + 8., 16., ui::muted());
-                            c.label(t.rect.x + 36., t.rect.y + 7., tool_label(i), 12., ui::ink());
+                            let label = tool_label(i);
+                            c.label(
+                                t.rect.x + 36.,
+                                t.rect.y + 7.,
+                                label,
+                                fit_size(label, 12., t.rect.w - 44.),
+                                ui::ink(),
+                            );
                         } else if let ButtonAction::Color(index) = def.action {
                             let color = crate::geometry::Color::presets()[index];
                             c.round(
@@ -742,7 +787,7 @@ impl EditorUi {
                             c.label(
                                 t.rect.x + 36.,
                                 t.rect.y + 7.,
-                                def.tooltip.split(" (").next().unwrap_or(def.tooltip),
+                                tr(def.tooltip).split(" (").next().unwrap_or(def.tooltip),
                                 12.,
                                 ui::ink(),
                             );
@@ -752,7 +797,7 @@ impl EditorUi {
                         c.label(
                             t.rect.x + 36.,
                             t.rect.y + 7.,
-                            "Hide private info",
+                            tr("Hide private info"),
                             12.,
                             ui::ink(),
                         );
@@ -760,7 +805,7 @@ impl EditorUi {
                         c.label(
                             t.rect.x + 10.,
                             t.rect.y + 7.,
-                            "Custom color...",
+                            tr("Custom color..."),
                             12.,
                             ui::ink(),
                         );
@@ -777,17 +822,17 @@ impl EditorUi {
                     .find(|t| t.rect.y > 62. && Some(t.action) == self.header.hovered)
                 {
                     let label = match t.action {
-                        Action::EditSize => "Type a size; press Enter to apply",
-                        Action::SizeDown => "Make the annotation smaller",
-                        Action::SizeUp => "Make the annotation larger",
-                        Action::SetSize(_) => "Drag to change the annotation size",
+                        Action::EditSize => tr("Type a size; press Enter to apply"),
+                        Action::SizeDown => tr("Make the annotation smaller"),
+                        Action::SizeUp => tr("Make the annotation larger"),
+                        Action::SetSize(_) => tr("Drag to change the annotation size"),
                         Action::Button(i) if i < 14 => &self.tool_hints[i],
-                        Action::Button(i) => BUTTONS[i].tooltip,
-                        Action::Undo => "Undo the last annotation (Ctrl+Z)",
-                        Action::Redo => "Redo the last annotation (Ctrl+Shift+Z)",
-                        Action::ToggleColors => "Choose the annotation color",
-                        Action::ToggleTools => "More annotations, extract text, and pin",
-                        Action::ResetZoom => "Reset zoom to fit the window (Ctrl+0)",
+                        Action::Button(i) => tr(BUTTONS[i].tooltip),
+                        Action::Undo => tr("Undo the last annotation (Ctrl+Z)"),
+                        Action::Redo => tr("Redo the last annotation (Ctrl+Shift+Z)"),
+                        Action::ToggleColors => tr("Choose the annotation color"),
+                        Action::ToggleTools => tr("More annotations, extract text, and pin"),
+                        Action::ResetZoom => tr("Reset zoom to fit the window (Ctrl+0)"),
                         _ => "",
                     };
                     if !label.is_empty() {
@@ -798,5 +843,75 @@ impl EditorUi {
         }
         self.header.render_upload_feedback(&mut c, w, true);
         self.header.render_focus(&mut c, &self.targets(w, h, state));
+    }
+}
+
+/// Status keys that report a finished copy. Compared after translation, so
+/// the check works in every language.
+const COPY_KEYS: [&str; 4] = [
+    "Copied to clipboard",
+    "Copied",
+    "Copied as shown. Drag this button into an app to drop a file",
+    "Copied, but another app changed the clipboard. Click Copy to copy again.",
+];
+
+/// Status keys that report a failure. Messages with placeholders match on
+/// their translated text up to the first placeholder.
+const FAILURE_KEYS: [&str; 19] = [
+    "Save failed: {e}. Image kept; click Save to retry.",
+    "Upload failed: {error}. Image kept; click Retry.",
+    "Copy failed: {error}. Use Copy in the preview to retry.",
+    "OCR clipboard copy failed: {e}. Image kept; retry OCR.",
+    "Could not save to {path}: {e}",
+    "Copy failed",
+    "Drag failed",
+    "Save failed",
+    "Upload failed",
+    "Auto-save failed: {e}",
+    "Capture failed: {error}",
+    "Catbox request failed: {e}",
+    "Copy failed: {e}. Click Copy to retry.",
+    "Drag failed: {e}",
+    "Hide private info failed: {e}",
+    "OCR failed: {e}. Image kept; retry OCR.",
+    "Preview failed: {error}",
+    "Upload failed: {e}",
+    "Copy failed. Click Copy to retry.",
+];
+
+fn translated_prefix(key: &str) -> &str {
+    let text = tr(key);
+    text.split('{').next().unwrap_or("").trim_end()
+}
+
+fn is_copy_message(status: &str) -> bool {
+    COPY_KEYS.iter().any(|k| {
+        let prefix = translated_prefix(k);
+        !prefix.is_empty() && status.starts_with(prefix)
+    })
+}
+
+fn is_failure_message(status: &str) -> bool {
+    status.contains("failed")
+        || FAILURE_KEYS.iter().any(|k| {
+            let prefix = translated_prefix(k);
+            !prefix.is_empty() && status.starts_with(prefix)
+        })
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::{is_copy_message, is_failure_message};
+
+    #[test]
+    fn english_status_messages_are_classified() {
+        assert!(is_copy_message("Copied to clipboard"));
+        assert!(is_copy_message(
+            "Copied, but another app changed the clipboard. Click Copy to copy again."
+        ));
+        assert!(!is_copy_message("Saved to Pictures"));
+        assert!(is_failure_message("Upload failed: timeout"));
+        assert!(is_failure_message("Copy failed. Click Copy to retry."));
+        assert!(!is_failure_message("Copied to clipboard"));
     }
 }

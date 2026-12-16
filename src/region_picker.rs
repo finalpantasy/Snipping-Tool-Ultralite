@@ -721,7 +721,11 @@ fn select(
             return Err("Could not display the frozen screen".into());
         }
         let _ = ShowWindow(veil, SW_SHOW);
-        let _ = SetForegroundWindow(veil);
+        // After a countdown the user may be typing in another app; without
+        // focus, Esc would go to that app instead of cancelling the snip.
+        if !SetForegroundWindow(veil).as_bool() {
+            let _ = crate::ui::foreground_through_attached_input(veil);
+        }
         let mut message = MSG::default();
         let mut failed = false;
         loop {

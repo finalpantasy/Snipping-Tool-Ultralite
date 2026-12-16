@@ -61,6 +61,7 @@ fn apply_stack_action(
             for action in actions {
                 let mut inverse = Vec::new();
                 if !apply_stack_action(&mut candidate, &mut vec![action], &mut inverse) {
+                    tracing::warn!("Discarded undo/redo group with a stale step");
                     return false;
                 }
                 inverses.extend(inverse);

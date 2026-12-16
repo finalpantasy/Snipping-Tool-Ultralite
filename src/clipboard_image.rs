@@ -64,7 +64,7 @@ pub fn write_dibv5(dst: &mut [u8], pixels: &[u8], width: u32, height: u32) {
 }
 
 #[cfg(windows)]
-pub use win::{write, write_with_png};
+pub use win::{prepare, publish, write, write_with_png, Payload};
 
 #[cfg(windows)]
 mod win {
@@ -76,8 +76,11 @@ mod win {
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
     const CF_DIBV5: u32 = 17;
-    // Matches arboard: one try plus five retries 5 ms apart, as Chromium does.
-    const OPEN_RETRIES: usize = 5;
+    /// Waits between OpenClipboard attempts. Clipboard managers, Windows
+    /// clipboard history, remote desktop and Office can hold the clipboard
+    /// for longer than the 25 ms arboard allows, which made a snip's copy
+    /// fail now and then. About one second in all, mostly short waits.
+    const OPEN_WAITS_MS: [u64; 12] = [2, 5, 5, 10, 10, 20, 40, 60, 100, 150, 250, 350];
 
     /// Moveable global memory; freed on drop unless the clipboard took ownership.
     pub(super) struct GlobalBuffer {
@@ -125,7 +128,7 @@ mod win {
         }
     }
 
-    pub(super) struct Payload {
+    pub struct Payload {
         pub(super) png: GlobalBuffer,
         pub(super) dib: GlobalBuffer,
     }
@@ -142,7 +145,7 @@ mod win {
 
     /// Build both clipboard payloads without touching the clipboard. `png`,
     /// when given, is an encoding of exactly these pixels and is used as is.
-    pub(super) fn prepare(
+    pub fn prepare(
         pixels: &[u8],
         width: u32,
         height: u32,
@@ -187,16 +190,15 @@ mod win {
 
     impl OpenedClipboard {
         fn open() -> Result<Self, String> {
-            let mut retries = OPEN_RETRIES;
+            let mut waits = OPEN_WAITS_MS.iter();
             loop {
                 match unsafe { OpenClipboard(HWND::default()) } {
                     Ok(()) => return Ok(Self),
-                    Err(e) if retries == 0 => {
-                        return Err(format!("Failed to open clipboard: {e}"));
-                    }
-                    Err(_) => retries -= 1,
+                    Err(e) => match waits.next() {
+                        Some(&ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                        None => return Err(format!("The clipboard is busy in another app: {e}")),
+                    },
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
     }
@@ -223,7 +225,12 @@ mod win {
         height: u32,
         png: Option<&[u8]>,
     ) -> Result<u32, String> {
-        let payload = prepare(pixels, width, height, png)?;
+        publish(prepare(pixels, width, height, png)?)
+    }
+
+    /// Put prepared payloads on the clipboard. Building them is the slow part,
+    /// so callers prepare first and hold the clipboard writer only for this.
+    pub fn publish(payload: Payload) -> Result<u32, String> {
         let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
         if png_format == 0 {
             return Err("Cannot register PNG clipboard format".into());

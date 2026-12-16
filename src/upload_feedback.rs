@@ -1,4 +1,5 @@
 //! Small typed upload feedback. No timer, animation, image buffers or network work.
+use crate::i18n::{tr, trf};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UploadFeedback {
     #[default]
@@ -33,35 +34,35 @@ impl UploadFeedback {
             Ok(true) => Self::Copied { url, reused },
             Ok(false) => Self::Uploaded {
                 url,
-                reason: "Newer clipboard content was kept.",
+                reason: crate::i18n::n_("Newer clipboard content was kept."),
             },
             Err(()) => Self::Uploaded {
                 url,
-                reason: "The link could not be copied.",
+                reason: crate::i18n::n_("The link could not be copied."),
             },
         }
     }
-    pub fn button_label(&self) -> &'static str {
+    pub fn button_label(&self) -> &str {
         match self {
-            Self::Preparing => "Preparing…",
-            Self::Uploading | Self::Busy => "Uploading…",
-            Self::Copying => "Copying…",
-            Self::Copied { .. } => "Link copied",
-            Self::Uploaded { .. } => "Copy link",
-            Self::Failed(_) => "Retry",
-            _ => "Upload",
+            Self::Preparing => tr("Preparing…"),
+            Self::Uploading | Self::Busy => tr("Uploading…"),
+            Self::Copying => tr("Copying…"),
+            Self::Copied { .. } => tr("Link copied"),
+            Self::Uploaded { .. } => tr("Copy link"),
+            Self::Failed(_) => tr("Retry"),
+            _ => tr("Upload"),
         }
     }
-    pub fn heading(&self) -> &'static str {
+    pub fn heading(&self) -> &str {
         match self {
-            Self::Preparing => "Preparing your image",
-            Self::Uploading => "Uploading your image",
-            Self::Busy => "An upload is already running",
-            Self::Copying => "Copying the saved link",
-            Self::Copied { .. } => "Link copied to clipboard",
-            Self::Uploaded { .. } => "Uploaded; link not copied",
-            Self::Failed(_) => "Upload failed",
-            Self::Cooldown(_) => "Please wait before uploading",
+            Self::Preparing => tr("Preparing your image"),
+            Self::Uploading => tr("Uploading your image"),
+            Self::Busy => tr("An upload is already running"),
+            Self::Copying => tr("Copying the saved link"),
+            Self::Copied { .. } => tr("Link copied to clipboard"),
+            Self::Uploaded { .. } => tr("Uploaded; link not copied"),
+            Self::Failed(_) => tr("Upload failed"),
+            Self::Cooldown(_) => tr("Please wait before uploading"),
             Self::None => "",
         }
     }
@@ -69,22 +70,22 @@ impl UploadFeedback {
         match self {
             Self::Copied { url, .. } | Self::Uploaded { url, .. } => url,
             Self::Failed(error) => error,
-            Self::Preparing => "Your click was received. Preparing the image…",
-            Self::Uploading => "Creating a public image link…",
-            Self::Busy => "Wait for it to finish before uploading this image.",
-            Self::Copying => "Reusing the existing upload. No duplicate upload.",
-            Self::Cooldown(_) => "The image is still here. Try again shortly.",
+            Self::Preparing => tr("Your click was received. Preparing the image…"),
+            Self::Uploading => tr("Creating a public image link…"),
+            Self::Busy => tr("Wait for it to finish before uploading this image."),
+            Self::Copying => tr("Reusing the existing upload. No duplicate upload."),
+            Self::Cooldown(_) => tr("The image is still here. Try again shortly."),
             Self::None => "",
         }
     }
     pub fn hint(&self) -> &str {
         match self {
             Self::Copied { reused: true, .. } => {
-                "Saved link reused. Ready to paste into your chat."
+                tr("Saved link reused. Ready to paste into your chat.")
             }
-            Self::Copied { .. } => "Ready to paste into your chat.",
-            Self::Uploaded { reason, .. } => reason,
-            Self::Failed(_) => "Image kept. Click Retry to try again.",
+            Self::Copied { .. } => tr("Ready to paste into your chat."),
+            Self::Uploaded { reason, .. } => tr(reason),
+            Self::Failed(_) => tr("Image kept. Click Retry to try again."),
             _ => "",
         }
     }
@@ -93,16 +94,23 @@ impl UploadFeedback {
             Self::Copied { url, reused } => format!(
                 "{}: {url}",
                 if *reused {
-                    "Existing link copied"
+                    tr("Existing link copied")
                 } else {
-                    "Link copied"
+                    tr("Link copied")
                 }
             ),
-            Self::Uploaded { url, reason } => {
-                format!("Uploaded: {url} {reason} Click Copy link to retry.")
-            }
-            Self::Failed(error) => format!("Upload failed: {error}. Image kept; click Retry."),
-            Self::Cooldown(seconds) => format!("Please wait {seconds}s before another upload."),
+            Self::Uploaded { url, reason } => trf(
+                "Uploaded: {url} {reason} Click Copy link to retry.",
+                &[("url", url), ("reason", &tr(reason))],
+            ),
+            Self::Failed(error) => trf(
+                "Upload failed: {error}. Image kept; click Retry.",
+                &[("error", error)],
+            ),
+            Self::Cooldown(seconds) => trf(
+                "Please wait {seconds}s before another upload.",
+                &[("seconds", seconds)],
+            ),
             _ => self.heading().into(),
         }
     }

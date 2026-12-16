@@ -6,13 +6,15 @@ use winit::window::Window;
 
 use crate::config::Config;
 use crate::geometry::{Color, Point};
+use crate::i18n::{n_, tr};
 use crate::icons::IconCache;
+use crate::launcher::{clip_button, fitted};
 use crate::theme;
 use crate::ui::{measure, Canvas, Rect};
 
 /// Width / height of the settings window in logical pixels.
 pub const WIN_W: u32 = 420;
-pub const WIN_H: u32 = 630;
+pub const WIN_H: u32 = 660;
 
 /// Same annotation colors used by the editor, with stable saved names.
 const COLOR_CHOICES: &[(&str, Color)] = &[
@@ -23,7 +25,7 @@ const COLOR_CHOICES: &[(&str, Color)] = &[
     ("mauve", Color::mauve()),
 ];
 
-const TABS: [&str; 4] = ["General", "Shortcuts", "Tools", "Windows"];
+const TABS: [&str; 4] = [n_("General"), n_("Shortcuts"), n_("Tools"), n_("Windows")];
 
 // Layout grid, logical pixels. Sections are cards; rows put the label on the
 // left and the control flush right, so every control shares one edge.
@@ -48,6 +50,8 @@ pub enum Action {
     ToggleHistory,
     ToggleUpdateCheck,
     ToggleEditorOnTop,
+    LanguagePrev,
+    LanguageNext,
     ToggleTheme,
     SetCloseBehavior(bool),
     TakeOverWindows,
@@ -173,7 +177,7 @@ impl Painter<'_> {
     fn header(&mut self) {
         // The title's caps share the gear's middle line.
         self.c.icon("gear", LEFT, 18., 22., theme::text_normal());
-        self.text_mid(LEFT + 32., 29., "Settings", 16., theme::text_normal());
+        self.text_mid(LEFT + 32., 29., tr("Settings"), 16., theme::text_normal());
     }
 
     fn tabs(&mut self, active: usize) {
@@ -193,14 +197,15 @@ impl Painter<'_> {
             } else {
                 theme::text_muted()
             };
-            self.c.centered_in(r, name, 13., color);
+            let (name, size) = fitted(tr(name), 13., w - 14.);
+            self.c.centered_in(r, &name, size, color);
             self.hit(r, Action::SwitchTab(i));
         }
     }
 
     /// Section title plus its card; returns the top of the first row.
     fn section(&mut self, y: f32, title: &str, rows_h: f32) -> f32 {
-        self.c.label(LEFT, y, title, 12., theme::text_muted());
+        self.c.label(LEFT, y, tr(title), 12., theme::text_muted());
         self.c.round(
             Rect::new(CARD_X, y + 18., CARD_W, rows_h + 6.),
             10.,
@@ -219,8 +224,12 @@ impl Painter<'_> {
         );
     }
 
-    fn row(&mut self, top: f32, h: f32, label: &str) -> Rect {
-        self.text_mid(ROW_X, top + h / 2., label, 13., theme::text_normal());
+    /// `control_w` is the width the row's control takes at the right; the
+    /// label shrinks to 10.5 px, then ellipsizes, to fit the space left of it.
+    fn row(&mut self, top: f32, h: f32, label: &str, control_w: f32) -> Rect {
+        let room = ROW_R - ROW_X - control_w - 12.;
+        let (label, size) = fitted(tr(label), 13., room);
+        self.text_mid(ROW_X, top + h / 2., &label, size, theme::text_normal());
         Rect::new(CARD_X, top, CARD_W, h)
     }
 
@@ -252,10 +261,38 @@ impl Painter<'_> {
         self.hit(row, action);
     }
 
+    /// Longest a segmented control may grow, so its row label keeps room.
+    const SEG_MAX: f32 = 236.;
+
+    /// Font size for a segmented control: 12 px, shrunk to 10.5 to fit.
+    fn seg_size(&self, options: &[&str]) -> f32 {
+        let text: f32 = options.iter().map(|o| self.width(tr(o), 12.)).sum();
+        let chrome = 22. * options.len() as f32 + 4.;
+        if text + chrome <= Self::SEG_MAX {
+            12.
+        } else {
+            (12. * (Self::SEG_MAX - chrome) / text).clamp(10.5, 12.)
+        }
+    }
+
+    /// Width a segmented control will take, for sizing its row label.
+    fn seg_width(&self, options: &[&str]) -> f32 {
+        let size = self.seg_size(options);
+        options
+            .iter()
+            .map(|o| (self.width(tr(o), size) + 22.).min(Self::SEG_MAX))
+            .sum::<f32>()
+            + 4.
+    }
+
     /// Right-aligned segmented control; returns each segment's rect.
     fn segmented(&mut self, row: Rect, options: &[&str], selected: usize) -> Vec<Rect> {
         let mid = row.y + row.h / 2.;
-        let widths: Vec<f32> = options.iter().map(|o| self.width(o, 12.) + 22.).collect();
+        let size = self.seg_size(options);
+        let widths: Vec<f32> = options
+            .iter()
+            .map(|o| self.width(tr(o), size) + 22.)
+            .collect();
         let total: f32 = widths.iter().sum::<f32>() + 4.;
         let track = Rect::new(ROW_R - total, mid - 13., total, 26.);
         self.c.round(track, 7., theme::bg_3(), 0.55);
@@ -272,7 +309,8 @@ impl Painter<'_> {
                 }
                 theme::text_normal()
             };
-            self.c.centered_in(seg, label, 12., color);
+            let (text, text_size) = fitted(tr(label), size, seg.w - 8.);
+            self.c.centered_in(seg, &text, text_size, color);
             rects.push(seg);
             x += w;
         }
@@ -285,24 +323,39 @@ impl Painter<'_> {
     }
 
     fn stepper(&mut self, row: Rect, value: &str) {
+        self.stepper_with(
+            row,
+            value,
+            44.,
+            [Action::ThicknessDown, Action::ThicknessUp],
+        );
+    }
+
+    /// Minus button, value, plus button; `actions` are [down, up].
+    fn stepper_with(&mut self, row: Rect, value: &str, value_w: f32, actions: [Action; 2]) {
         let mid = row.y + row.h / 2.;
         let b = 24.;
         let plus = Rect::new(ROW_R - b, mid - b / 2., b, b);
-        let minus = Rect::new(plus.x - 44. - b, plus.y, b, b);
+        let minus = Rect::new(plus.x - value_w - b, plus.y, b, b);
         let ink = theme::text_normal();
-        for (r, action) in [(minus, Action::ThicknessDown), (plus, Action::ThicknessUp)] {
+        for (r, action) in [(minus, actions[0]), (plus, actions[1])] {
             self.small_button(r);
             let (cx, cy) = (r.x + r.w / 2., r.y + r.h / 2.);
             self.c
                 .round(Rect::new(cx - 5., cy - 0.75, 10., 1.5), 0., ink, 1.);
-            if matches!(action, Action::ThicknessUp) {
+            if matches!(action, Action::ThicknessUp | Action::LanguageNext) {
                 self.c
                     .round(Rect::new(cx - 0.75, cy - 5., 1.5, 10.), 0., ink, 1.);
             }
             self.hit(r, action);
         }
-        self.c
-            .centered_in(Rect::new(minus.x + b, plus.y, 44., b), value, 13., ink);
+        let (value, size) = fitted(value, 13., value_w - 6.);
+        self.c.centered_in(
+            Rect::new(minus.x + b, plus.y, value_w, b),
+            &value,
+            size,
+            ink,
+        );
     }
 
     fn swatches(&mut self, row: Rect, selected: &str) {
@@ -343,7 +396,8 @@ impl Painter<'_> {
     }
 
     fn list_card(&mut self, intro: &str, rows: usize) {
-        self.c.label(LEFT, 96., intro, 12., theme::text_muted());
+        let (intro, size) = fitted(tr(intro), 12., CONTENT_W);
+        self.c.label(LEFT, 96., &intro, size, theme::text_muted());
         self.c.round(
             Rect::new(CARD_X, LIST_TOP - 3., CARD_W, rows as f32 * LIST_ROW_H + 6.),
             10.,
@@ -367,7 +421,8 @@ impl Painter<'_> {
             self.c
                 .icon(icon, ROW_X, mid - 8., 16., theme::text_normal());
         }
-        self.text_mid(ROW_X + 28., mid, label, 13., theme::text_normal());
+        let (label, size) = fitted(tr(label), 13., ROW_R - 60. - ROW_X - 28.);
+        self.text_mid(ROW_X + 28., mid, &label, size, theme::text_normal());
         row
     }
 
@@ -379,14 +434,14 @@ impl Painter<'_> {
             theme::border(),
             0.5,
         );
-        self.text_mid(
-            LEFT,
-            h - 37.,
-            "Esc or close discards changes",
+        let save_w = (measure(tr("Save & Close"), 13.) + 28.).clamp(132., 200.);
+        let (note, size) = fitted(
+            tr("Esc or close discards changes"),
             11.,
-            theme::text_muted(),
+            CONTENT_W - save_w - 14.,
         );
-        let save = Rect::new(WIN_W as f32 - LEFT - 132., h - 54., 132., 34.);
+        self.text_mid(LEFT, h - 37., &note, size, theme::text_muted());
+        let save = Rect::new(WIN_W as f32 - LEFT - save_w, h - 54., save_w, 34.);
         let hovered = self.hover(save);
         if hovered {
             self.c.outline(
@@ -396,9 +451,39 @@ impl Painter<'_> {
                 1.5,
             );
         }
-        self.c
-            .button(save, "Save & Close", None, true, hovered, true);
+        self.c.button(
+            save,
+            &clip_button(tr("Save & Close"), save_w, false, false),
+            None,
+            true,
+            hovered,
+            true,
+        );
         self.hit(save, Action::SaveClose);
+    }
+}
+
+/// Position in [Automatic, each language] of a saved language setting.
+fn language_index(setting: &str) -> usize {
+    crate::i18n::LANGUAGES
+        .iter()
+        .position(|l| l.code == setting)
+        .map_or(0, |i| i + 1)
+}
+
+/// The setting value at `index` in [Automatic, each language].
+fn language_setting(index: usize) -> &'static str {
+    match index.checked_sub(1) {
+        None => crate::i18n::AUTO,
+        Some(i) => crate::i18n::LANGUAGES[i].code,
+    }
+}
+
+/// What the Language control shows for `index`.
+fn language_name(index: usize) -> &'static str {
+    match index.checked_sub(1) {
+        None => tr("Automatic"),
+        Some(i) => crate::i18n::LANGUAGES[i].native,
     }
 }
 
@@ -526,7 +611,8 @@ impl SettingsUi {
         if let Some(error) = &self.save_error {
             let r = Rect::new(LEFT, WIN_H as f32 - 96., WIN_W as f32 - LEFT * 2., 32.);
             p.c.round(r, 6., theme::bg_3(), 1.);
-            p.c.centered_in(r, error, 11., theme::text_normal());
+            let (error, size) = fitted(tr(error), 11., r.w - 16.);
+            p.c.centered_in(r, &error, size, theme::text_normal());
         }
         self.hit_rects = hits;
         self.needs_redraw = false;
@@ -612,6 +698,19 @@ impl SettingsUi {
                 self.needs_redraw = true;
                 false
             }
+            Action::LanguagePrev | Action::LanguageNext => {
+                let count = crate::i18n::LANGUAGES.len() + 1;
+                let current = language_index(&self.config.general.language);
+                let next = if matches!(action, Action::LanguageNext) {
+                    (current + 1) % count
+                } else {
+                    (current + count - 1) % count
+                };
+                self.config.general.language = language_setting(next).to_string();
+                crate::i18n::set_language(&self.config.general.language);
+                self.needs_redraw = true;
+                false
+            }
             Action::TakeOverWindows | Action::RestoreWindows => false,
             Action::ToggleTheme => {
                 let now_light = !self.config.general.theme.eq_ignore_ascii_case("light");
@@ -652,7 +751,7 @@ impl SettingsUi {
                 if let Err(e) = self.config.save() {
                     tracing::error!("Failed to save config: {e}");
                     self.save_error =
-                        Some("Could not save settings. Check folder access and retry.".into());
+                        Some(n_("Could not save settings. Check folder access and retry.").into());
                     self.needs_redraw = true;
                     return false;
                 }
@@ -667,7 +766,7 @@ impl SettingsUi {
                     if let Err(e) = crate::autostart::set_enabled(want) {
                         tracing::error!("Auto-start toggle failed: {e}");
                         self.save_error =
-                            Some("Settings saved; startup change failed. Please retry.".into());
+                            Some(n_("Settings saved; startup change failed. Please retry.").into());
                         self.needs_redraw = true;
                         return false;
                     }
@@ -704,23 +803,23 @@ fn render_general_tab(p: &mut Painter, config: &Config, autostart: bool, editing
     let general = &config.general;
 
     // Annotation defaults
-    let top = p.section(96., "Annotation", ROW_H * 2.);
-    let row = p.row(top, ROW_H, "Default color");
+    let top = p.section(96., n_("Annotation"), ROW_H * 2.);
+    let row = p.row(top, ROW_H, n_("Default color"), 150.);
     p.swatches(row, &general.default_color);
     p.divider(top + ROW_H);
-    let row = p.row(top + ROW_H, ROW_H, "Line thickness");
+    let row = p.row(top + ROW_H, ROW_H, n_("Line thickness"), 100.);
     p.stepper(row, &format!("{:.1}", general.default_thickness));
 
     // Capture and output
     let folder_h = 44.;
-    let top = p.section(188., "Capture", ROW_H * 2. + folder_h);
-    let row = p.row(top, ROW_H, "Capture hotkey");
+    let top = p.section(188., n_("Capture"), ROW_H * 2. + folder_h);
     let hotkey = if editing_hotkey {
-        "Press keys..."
+        tr("Press keys...")
     } else {
         config.hotkey.capture.as_str()
     };
     let chip_w = (p.width(hotkey, 12.) + 24.).max(110.);
+    let row = p.row(top, ROW_H, n_("Capture hotkey"), chip_w);
     let mid = row.y + row.h / 2.;
     let hovered = p.hover(row);
     p.key_chip(
@@ -734,8 +833,15 @@ fn render_general_tab(p: &mut Painter, config: &Config, autostart: bool, editing
     p.divider(top + ROW_H);
 
     let ftop = top + ROW_H;
-    p.text_mid(ROW_X, ftop + 13., "Save folder", 13., theme::text_normal());
-    let change = Rect::new(ROW_R - 76., ftop + folder_h / 2. - 14., 76., 28.);
+    p.text_mid(
+        ROW_X,
+        ftop + 13.,
+        tr("Save folder"),
+        13.,
+        theme::text_normal(),
+    );
+    let change_w = (measure(tr("Change"), 13.) + 22.).clamp(76., 130.);
+    let change = Rect::new(ROW_R - change_w, ftop + folder_h / 2. - 14., change_w, 28.);
     let dir = if general.save_directory.is_empty() {
         "Pictures\\Snipping Tool UL"
     } else {
@@ -745,49 +851,80 @@ fn render_general_tab(p: &mut Painter, config: &Config, autostart: bool, editing
     p.text_mid(ROW_X, ftop + 31., &dir, 11.5, theme::text_muted());
     let folder_row = Rect::new(CARD_X, ftop, CARD_W, folder_h);
     let hovered = p.hover(folder_row);
-    p.c.button(change, "Change", None, false, hovered, true);
+    p.c.button(
+        change,
+        &clip_button(tr("Change"), change.w, false, false),
+        None,
+        false,
+        hovered,
+        true,
+    );
     p.hit(folder_row, Action::BrowseDir);
     p.divider(ftop + folder_h);
 
-    let row = p.row(ftop + folder_h, ROW_H, "Uploads");
-    let uploads = "No setup · Options > Image host";
-    p.text_right(ROW_R, row.y + row.h / 2., uploads, 12., theme::text_muted());
+    let row = p.row(ftop + folder_h, ROW_H, n_("Uploads"), 190.);
+    let room = ROW_R - ROW_X - p.width(tr("Uploads"), 13.) - 16.;
+    let (uploads, size) = fitted(tr("No setup · Options > Image host"), 12., room);
+    p.text_right(
+        ROW_R,
+        row.y + row.h / 2.,
+        &uploads,
+        size,
+        theme::text_muted(),
+    );
 
     // App behavior
-    let top = p.section(324., "App", ROW_H * 6.);
-    let row = p.row(top, ROW_H, "Theme");
+    let top = p.section(324., n_("App"), ROW_H * 7.);
+    let theme_options = [n_("Dark"), n_("Light")];
+    let row = p.row(top, ROW_H, n_("Theme"), p.seg_width(&theme_options));
     let light = general.theme.eq_ignore_ascii_case("light");
-    let segs = p.segmented(row, &["Dark", "Light"], usize::from(light));
+    let segs = p.segmented(row, &theme_options, usize::from(light));
     // Only the unselected segment flips the theme.
     p.hit(segs[usize::from(!light)], Action::ToggleTheme);
     p.divider(top + ROW_H);
-    let row = p.row(top + ROW_H, ROW_H, "Keep capture history");
+    let row = p.row(top + ROW_H, ROW_H, n_("Keep capture history"), 40.);
     p.switch(row, general.history_enabled, Action::ToggleHistory);
     p.divider(top + ROW_H * 2.);
-    let row = p.row(top + ROW_H * 2., ROW_H, "Start with Windows");
+    let row = p.row(top + ROW_H * 2., ROW_H, n_("Start with Windows"), 40.);
     p.switch(row, autostart, Action::ToggleAutostart);
     p.divider(top + ROW_H * 3.);
-    let row = p.row(top + ROW_H * 3., ROW_H, "When closed");
-    let segs = p.segmented(
-        row,
-        &["Keep in tray", "Quit completely"],
-        usize::from(general.quit_on_close),
+    let close_options = [n_("Keep in tray"), n_("Quit completely")];
+    let row = p.row(
+        top + ROW_H * 3.,
+        ROW_H,
+        n_("When closed"),
+        p.seg_width(&close_options),
     );
+    let segs = p.segmented(row, &close_options, usize::from(general.quit_on_close));
     p.hit(segs[0], Action::SetCloseBehavior(false));
     p.hit(segs[1], Action::SetCloseBehavior(true));
     p.divider(top + ROW_H * 4.);
     // One request to GitHub a week at most; never downloads anything.
-    let row = p.row(top + ROW_H * 4., ROW_H, "Check for updates weekly");
+    let row = p.row(top + ROW_H * 4., ROW_H, n_("Check for updates weekly"), 40.);
     p.switch(row, general.check_updates, Action::ToggleUpdateCheck);
     p.divider(top + ROW_H * 5.);
-    let row = p.row(top + ROW_H * 5., ROW_H, "Keep editor on top after a snip");
+    let row = p.row(
+        top + ROW_H * 5.,
+        ROW_H,
+        n_("Keep editor on top after a snip"),
+        40.,
+    );
     p.switch(row, general.editor_on_top, Action::ToggleEditorOnTop);
+    p.divider(top + ROW_H * 6.);
+    let row = p.row(top + ROW_H * 6., ROW_H, n_("Language"), 172.);
+    let language = language_index(&general.language);
+    p.stepper_with(
+        row,
+        language_name(language),
+        122.,
+        [Action::LanguagePrev, Action::LanguageNext],
+    );
 }
 
 fn render_shortcuts_tab(p: &mut Painter, config: &Config, editing: Option<usize>) {
     let entries = config.shortcuts.entries();
     p.list_card(
-        "Click a tool, then press a letter. Esc cancels.",
+        n_("Click a tool, then press a letter. Esc cancels."),
         entries.len(),
     );
     // Keys bound to more than one tool are rendered in red.

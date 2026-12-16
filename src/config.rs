@@ -6,6 +6,10 @@ use tracing;
 // Per-field serde defaults so a config missing any single key (e.g. hand-edited
 // or written by an older version) still parses instead of resetting everything.
 
+fn d_language() -> String {
+    crate::i18n::AUTO.into()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -73,6 +77,9 @@ pub struct GeneralConfig {
     /// still comes to the front after each snip, as an ordinary window.
     #[serde(default)]
     pub editor_on_top: bool,
+    /// Interface language: "auto" follows the system, or a code such as "de".
+    #[serde(default = "d_language")]
+    pub language: String,
 }
 
 impl Default for GeneralConfig {
@@ -88,6 +95,7 @@ impl Default for GeneralConfig {
             check_updates: true,
             last_update_check: 0,
             editor_on_top: false,
+            language: d_language(),
         }
     }
 }
@@ -236,20 +244,20 @@ impl ToolbarConfig {
     /// Ordered list of (symbol, label, enabled) for the Settings UI.
     pub fn entries(&self) -> Vec<(&'static str, &'static str, bool)> {
         vec![
-            ("->", "Select annotations", self.select),
-            (">>", "Arrow", self.arrow),
-            ("[]", "Rectangle", self.rectangle),
-            ("()", "Circle", self.circle),
-            ("[.]", "Rounded Rect", self.rounded_rect),
-            ("--", "Line", self.line),
-            ("~", "Pencil", self.pencil),
-            ("##", "Highlight", self.highlight),
-            ("**", "Spotlight", self.spotlight),
-            ("Aa", "Text", self.text),
-            ("::", "Pixelate", self.pixelate),
-            ("1.", "Step Marker", self.step_marker),
-            ("/|", "Eyedropper", self.eyedropper),
-            ("|<>", "Measurement", self.measurement),
+            ("->", crate::i18n::n_("Select annotations"), self.select),
+            (">>", crate::i18n::n_("Arrow"), self.arrow),
+            ("[]", crate::i18n::n_("Rectangle"), self.rectangle),
+            ("()", crate::i18n::n_("Circle"), self.circle),
+            ("[.]", crate::i18n::n_("Rounded Rect"), self.rounded_rect),
+            ("--", crate::i18n::n_("Line"), self.line),
+            ("~", crate::i18n::n_("Pencil"), self.pencil),
+            ("##", crate::i18n::n_("Highlight"), self.highlight),
+            ("**", crate::i18n::n_("Spotlight"), self.spotlight),
+            ("Aa", crate::i18n::n_("Text"), self.text),
+            ("::", crate::i18n::n_("Pixelate"), self.pixelate),
+            ("1.", crate::i18n::n_("Step Marker"), self.step_marker),
+            ("/|", crate::i18n::n_("Eyedropper"), self.eyedropper),
+            ("|<>", crate::i18n::n_("Measurement"), self.measurement),
         ]
     }
 
@@ -300,20 +308,20 @@ impl ShortcutsConfig {
     /// Ordered list of (symbol, label, current key) for UI display.
     pub fn entries(&self) -> Vec<(&'static str, &'static str, &str)> {
         vec![
-            ("->", "Select annotations", &self.select),
-            (">>", "Arrow", &self.arrow),
-            ("[]", "Rectangle", &self.rectangle),
-            ("()", "Circle", &self.circle),
-            ("[.]", "Rounded Rect", &self.rounded_rect),
-            ("--", "Line", &self.line),
-            ("~", "Pencil", &self.pencil),
-            ("##", "Highlight", &self.highlight),
-            ("**", "Spotlight", &self.spotlight),
-            ("Aa", "Text", &self.text),
-            ("::", "Pixelate", &self.pixelate),
-            ("1.", "Step Marker", &self.step_marker),
-            ("/|", "Eyedropper", &self.eyedropper),
-            ("|<>", "Measurement", &self.measurement),
+            ("->", crate::i18n::n_("Select annotations"), &self.select),
+            (">>", crate::i18n::n_("Arrow"), &self.arrow),
+            ("[]", crate::i18n::n_("Rectangle"), &self.rectangle),
+            ("()", crate::i18n::n_("Circle"), &self.circle),
+            ("[.]", crate::i18n::n_("Rounded Rect"), &self.rounded_rect),
+            ("--", crate::i18n::n_("Line"), &self.line),
+            ("~", crate::i18n::n_("Pencil"), &self.pencil),
+            ("##", crate::i18n::n_("Highlight"), &self.highlight),
+            ("**", crate::i18n::n_("Spotlight"), &self.spotlight),
+            ("Aa", crate::i18n::n_("Text"), &self.text),
+            ("::", crate::i18n::n_("Pixelate"), &self.pixelate),
+            ("1.", crate::i18n::n_("Step Marker"), &self.step_marker),
+            ("/|", crate::i18n::n_("Eyedropper"), &self.eyedropper),
+            ("|<>", crate::i18n::n_("Measurement"), &self.measurement),
         ]
     }
 
@@ -403,6 +411,48 @@ impl Config {
     }
 
     /// Load config from disk; creates default if missing; falls back to defaults on parse error.
+    /// Parse a config whose TOML is valid but holds some wrongly typed
+    /// values: each bad key falls back to its default. Returns the config and
+    /// the `section.key` names dropped, or None when the text is not TOML.
+    pub fn parse_lenient(contents: &str) -> Option<(Self, Vec<String>)> {
+        fn clean<T: serde::de::DeserializeOwned>(
+            name: &str,
+            section: &mut toml::Table,
+            dropped: &mut Vec<String>,
+        ) {
+            let keys: Vec<String> = section.keys().cloned().collect();
+            for key in keys {
+                let mut alone = toml::Table::new();
+                alone.insert(key.clone(), section[&key].clone());
+                if T::deserialize(toml::Value::Table(alone)).is_err() {
+                    section.remove(&key);
+                    dropped.push(format!("{name}.{key}"));
+                }
+            }
+        }
+        let mut table: toml::Table = contents.parse().ok()?;
+        let mut dropped = Vec::new();
+        let names = ["workflow", "general", "hotkey", "shortcuts", "toolbar"];
+        for name in names {
+            match table.get_mut(name) {
+                Some(toml::Value::Table(section)) => match name {
+                    "workflow" => clean::<WorkflowConfig>(name, section, &mut dropped),
+                    "general" => clean::<GeneralConfig>(name, section, &mut dropped),
+                    "hotkey" => clean::<HotkeyConfig>(name, section, &mut dropped),
+                    "shortcuts" => clean::<ShortcutsConfig>(name, section, &mut dropped),
+                    _ => clean::<ToolbarConfig>(name, section, &mut dropped),
+                },
+                Some(_) => {
+                    table.remove(name);
+                    dropped.push(name.to_string());
+                }
+                None => {}
+            }
+        }
+        let cfg = Config::deserialize(toml::Value::Table(table)).ok()?;
+        Some((cfg, dropped))
+    }
+
     pub fn load() -> Self {
         let path = match Self::config_path() {
             Some(p) => p,
@@ -423,13 +473,29 @@ impl Config {
             }
             Ok(contents) => match toml::from_str::<Config>(&contents) {
                 Ok(cfg) => cfg,
+                // One wrong value (a hand edit, another version's type) used
+                // to reset every setting. Keep the rest; drop only bad keys.
+                Err(e) if Self::parse_lenient(&contents).is_some() => {
+                    let (cfg, dropped) = Self::parse_lenient(&contents).unwrap_or_default();
+                    tracing::warn!("Config values ignored ({}): {e}", dropped.join(", "));
+                    let _ = std::fs::copy(&path, free_backup_path(&path));
+                    let _ = notify_rust::Notification::new()
+                        .summary("Snipping Tool UL")
+                        .body(&crate::i18n::trf(
+                            "Some settings were invalid and were reset: {keys}",
+                            &[("keys", &dropped.join(", "))],
+                        ))
+                        .timeout(5000)
+                        .show();
+                    cfg
+                }
                 Err(e) => {
                     // Any later save() would overwrite the user's file with
                     // defaults, so keep their text beside it for repair.
                     // Surface the error visibly; tracing output is invisible
                     // in a windows_subsystem = "windows" build.
                     tracing::warn!("Failed to parse config, using defaults: {e}");
-                    let recovery = match std::fs::copy(&path, path.with_extension("toml.bad")) {
+                    let recovery = match std::fs::copy(&path, free_backup_path(&path)) {
                         Ok(_) => "A recovery copy was kept as config.toml.bad.".to_string(),
                         Err(error) => format!("A recovery copy could not be saved: {error}. Copy the original config.toml before saving settings."),
                     };
@@ -638,4 +704,17 @@ mod config_save_recovery_tests {
 
         std::fs::remove_dir_all(directory).expect("remove isolated config directory");
     }
+}
+
+/// `config.toml.bad`, or `config.toml.bad2`, `.bad3`... so a later bad start
+/// never overwrites the first copy of the user's settings.
+fn free_backup_path(path: &std::path::Path) -> PathBuf {
+    let first = path.with_extension("toml.bad");
+    if !first.exists() {
+        return first;
+    }
+    (2..100)
+        .map(|n| path.with_extension(format!("toml.bad{n}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }

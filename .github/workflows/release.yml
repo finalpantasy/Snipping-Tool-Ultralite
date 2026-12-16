@@ -33,6 +33,9 @@ jobs:
           mkdir "$NAME"
           strip -o "$NAME/snipping-tool-ul" target/release/snipping-tool-ul
           cp LICENSE README.md THIRD_PARTY_NOTICES.md "$NAME/"
+          cp packaging/linux/snipping-tool-ul.desktop packaging/linux/install.sh "$NAME/"
+          cp assets/ul-icon.png "$NAME/snipping-tool-ul.png"
+          chmod +x "$NAME/install.sh"
           tar -czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
           cat "$NAME.tar.gz.sha256"
@@ -68,5 +71,23 @@ jobs:
           cp LICENSE README.md THIRD_PARTY_NOTICES.md "$NAME/"
           tar -czf "$NAME.tar.gz" "$NAME"
           shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
-          cat "$NAME.tar.gz.sha256"
-          gh release upload "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" --clobber -R "$GITHUB_REPOSITORY"
+
+          # A double-clickable app bundle: Finder, the Dock and the Screen
+          # Recording permission list all expect one.
+          APP="Snipping Tool UL.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" icon.iconset
+          cp "$NAME/snipping-tool-ul" "$APP/Contents/MacOS/snipping-tool-ul"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/ul-icon.png --out "icon.iconset/icon_${s}x${s}.png" >/dev/null
+            d=$((s * 2)); sips -z $d $d assets/ul-icon.png --out "icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+          done
+          iconutil -c icns icon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+          sed "s/@VERSION@/$VER/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --verbose "$APP"
+          ZIP="Snipping-Tool-UL-${VER}-macOS-universal-app.zip"
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          shasum -a 256 "$ZIP" > "$ZIP.sha256"
+          cat "$NAME.tar.gz.sha256" "$ZIP.sha256"
+          gh release upload "$TAG" "$NAME.tar.gz" "$NAME.tar.gz.sha256" "$ZIP" "$ZIP.sha256" --clobber -R "$GITHUB_REPOSITORY"

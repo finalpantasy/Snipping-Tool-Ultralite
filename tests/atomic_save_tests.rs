@@ -42,7 +42,16 @@ fn overlapping_saves_publish_whole_images_without_shared_staging() {
     let reader = std::thread::spawn(move || {
         let mut reads = 0;
         loop {
-            let bytes = std::fs::read(&reader_path).unwrap();
+            // Windows briefly refuses opens while a rename replaces the file
+            // (delete pending). That is the reader's race, not a torn save.
+            let bytes = match std::fs::read(&reader_path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::yield_now();
+                    continue;
+                }
+                Err(e) => panic!("read failed: {e}"),
+            };
             let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
             assert_eq!(image.dimensions(), (256, 256));
             let first = *image.get_pixel(0, 0);

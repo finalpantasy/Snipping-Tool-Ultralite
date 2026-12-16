@@ -20,7 +20,179 @@ pub struct PreviewRenderer {
     composed_meta: Option<(Option<usize>, u64, crate::theme::ThemeMode)>,
     /// Committed layer plus live marks; only allocated while something is live.
     live: Option<Pixmap>,
+    /// Pixels of `live` (left, top, right, bottom) that may differ from
+    /// `canvas`: everything the live items painted.
+    live_extent: Option<[u32; 4]>,
+    /// Frame size the last `draw` copied `live` into. Only then may the next
+    /// stroke frame repaint just the area the stroke changed.
+    live_frame: Option<(u32, u32)>,
     pub compositions: u64,
+    /// Stroke frames that repainted only the changed area.
+    pub partial_frames: u64,
+}
+
+/// Where the canvas sits in a frame and the cache key for its pixels.
+struct Viewport {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    well: (f64, f64, f64, f64),
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    key: (usize, u32, u32, u32, u32, u64, u64, u64),
+}
+
+fn viewport(state: &OverlayState, frame: &Pixmap, view: &EditorView, dpi: f64) -> Option<Viewport> {
+    let screen = &state.screenshot;
+    let l = view.framed_layout(
+        screen.width,
+        screen.height,
+        frame.width(),
+        frame.height(),
+        dpi,
+    );
+    let well = crate::editor_ui::EditorUi::canvas_rect(
+        frame.width() as f32 / dpi as f32,
+        frame.height() as f32 / dpi as f32,
+    );
+    // Sampling uses pixel centers. Keep a border pixel whenever its center
+    // lies in the image, including subpixel-sized images at distant zoom.
+    let bounds = state.editor_canvas_bounds();
+    let left = l.x + bounds.x as f64 * l.scale;
+    let top = l.y + bounds.y as f64 * l.scale;
+    let right = left + bounds.width as f64 * l.scale;
+    let bottom = top + bounds.height as f64 * l.scale;
+    let x0 = (left.max(well.x as f64 * dpi).max(0.) - 0.5).ceil().max(0.) as u32;
+    let y0 = (top.max(well.y as f64 * dpi).max(0.) - 0.5).ceil().max(0.) as u32;
+    let x1 = (right
+        .min((well.x + well.w) as f64 * dpi)
+        .min(frame.width() as f64)
+        - 0.5)
+        .ceil()
+        .max(0.) as u32;
+    let y1 = (bottom
+        .min((well.y + well.h) as f64 * dpi)
+        .min(frame.height() as f64)
+        - 0.5)
+        .ceil()
+        .max(0.) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let relative_x = l.x - x0 as f64;
+    let relative_y = l.y - y0 as f64;
+    Some(Viewport {
+        x0,
+        y0,
+        x1,
+        y1,
+        left,
+        top,
+        right,
+        bottom,
+        well: (
+            well.x as f64 * dpi,
+            well.y as f64 * dpi,
+            (well.x + well.w) as f64 * dpi,
+            (well.y + well.h) as f64 * dpi,
+        ),
+        ox: relative_x as f32,
+        oy: relative_y as f32,
+        scale: l.scale as f32,
+        key: (
+            screen.pixels.as_ptr() as usize,
+            screen.width,
+            screen.height,
+            x1 - x0,
+            y1 - y0,
+            relative_x.to_bits(),
+            relative_y.to_bits(),
+            l.scale.to_bits(),
+        ),
+    })
+}
+
+/// Device-pixel area (left, top, right, bottom) inside a `w` x `h` layer
+/// that a mark being drawn can paint, padded for stroke joins, guides and
+/// anti-aliasing. `None` when it paints nothing inside the layer.
+pub fn live_paint_bounds(
+    a: &Annotation,
+    s: f32,
+    ox: f32,
+    oy: f32,
+    dpi: f32,
+    w: u32,
+    h: u32,
+) -> Option<[u32; 4]> {
+    let t = transformed(a, s, ox, oy);
+    let (x, y, bw, bh, pad) = match &t {
+        Annotation::Measurement { start, end, .. } => {
+            let length = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt() / s;
+            let label = format!("{length:.0} px");
+            let label_w = tools::measure_text_width(&label, 12. * dpi) + 8. * dpi;
+            let (mx, my) = ((start.x + end.x) / 2., (start.y + end.y) / 2.);
+            let x = start.x.min(end.x).min(mx - label_w / 2.);
+            let y = start.y.min(end.y).min(my - 14. * dpi);
+            let r = start.x.max(end.x).max(mx + label_w / 2.);
+            let b = start.y.max(end.y).max(my + 4. * dpi);
+            // End caps reach 7 px across the line; the text may overhang its pill.
+            (x, y, r - x, b - y, 10. * dpi + 4.)
+        }
+        Annotation::Pixelate { block_size, .. } => {
+            let (x, y, bw, bh) = tools::annotation_bounding_box(&t)?;
+            // Blocks snap to the source grid, so edge blocks may overhang.
+            (x, y, bw, bh, *block_size as f32 * s + 4. * dpi + 2.)
+        }
+        _ => {
+            let (x, y, bw, bh) = tools::annotation_bounding_box(&t)?;
+            let thickness = match &t {
+                Annotation::Arrow { thickness, .. }
+                | Annotation::Line { thickness, .. }
+                | Annotation::Rectangle { thickness, .. }
+                | Annotation::RoundedRect { thickness, .. }
+                | Annotation::Ellipse { thickness, .. }
+                | Annotation::Pencil { thickness, .. } => *thickness,
+                _ => 0.,
+            };
+            // Miter joins reach past half the width; guides add 1.5 dpi.
+            (x, y, bw, bh, 2. * thickness + 4. * dpi + 2.)
+        }
+    };
+    let l = (x - pad).floor().max(0.);
+    let t = (y - pad).floor().max(0.);
+    let r = (x + bw + pad).ceil().min(w as f32);
+    let b = (y + bh + pad).ceil().min(h as f32);
+    (l.is_finite() && t.is_finite() && r > l && b > t)
+        .then_some([l as u32, t as u32, r as u32, b as u32])
+}
+
+fn union(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Copy `r` (in `src` coordinates) from `src` to `dst`, offset by `at`.
+fn copy_rect(src: &Pixmap, dst: &mut Pixmap, r: [u32; 4], at: (u32, u32)) {
+    let (sw, dw) = (src.width() as usize, dst.width() as usize);
+    let len = (r[2] - r[0]) as usize * 4;
+    for y in r[1]..r[3] {
+        let s = (y as usize * sw + r[0] as usize) * 4;
+        let d = ((y + at.1) as usize * dw + (r[0] + at.0) as usize) * 4;
+        dst.data_mut()[d..d + len].copy_from_slice(&src.data()[s..s + len]);
+    }
 }
 
 fn annotation_bytes(annotations: &[Annotation]) -> usize {
@@ -511,7 +683,14 @@ impl PreviewRenderer {
         self.pixelations.builds
     }
     pub fn draw(&mut self, state: &OverlayState, frame: &mut Pixmap, view: &EditorView, dpi: f64) {
+        // Every path except the final live copy leaves the frame unsuitable
+        // for a partial stroke update.
+        self.live_frame = None;
         let screen = &state.screenshot;
+        let Some(vp) = viewport(state, frame, view, dpi) else {
+            self.live = None;
+            return;
+        };
         let l = view.framed_layout(
             screen.width,
             screen.height,
@@ -519,64 +698,28 @@ impl PreviewRenderer {
             frame.height(),
             dpi,
         );
-        let well = crate::editor_ui::EditorUi::canvas_rect(
-            frame.width() as f32 / dpi as f32,
-            frame.height() as f32 / dpi as f32,
-        );
-        // Sampling uses pixel centers. Keep a border pixel whenever its center
-        // lies in the image, including subpixel-sized images at distant zoom.
-        let bounds = state.editor_canvas_bounds();
-        let left = l.x + bounds.x as f64 * l.scale;
-        let top = l.y + bounds.y as f64 * l.scale;
-        let x0 = (left.max(well.x as f64 * dpi).max(0.) - 0.5).ceil().max(0.) as u32;
-        let y0 = (top.max(well.y as f64 * dpi).max(0.) - 0.5).ceil().max(0.) as u32;
-        let x1 = ((left + bounds.width as f64 * l.scale)
-            .min((well.x + well.w) as f64 * dpi)
-            .min(frame.width() as f64)
-            - 0.5)
-            .ceil()
-            .max(0.) as u32;
-        let y1 = ((top + bounds.height as f64 * l.scale)
-            .min((well.y + well.h) as f64 * dpi)
-            .min(frame.height() as f64)
-            - 0.5)
-            .ceil()
-            .max(0.) as u32;
-        if x1 <= x0 || y1 <= y0 {
-            self.live = None;
-            return;
-        }
+        let Viewport {
+            x0,
+            y0,
+            x1,
+            y1,
+            ox,
+            oy,
+            scale,
+            key,
+            ..
+        } = vp;
         let (w, h) = (x1 - x0, y1 - y0);
         draw_edge(
             frame,
             (
-                (left - 0.5).ceil(),
-                (top - 0.5).ceil(),
-                (left + bounds.width as f64 * l.scale - 0.5).ceil(),
-                (top + bounds.height as f64 * l.scale - 0.5).ceil(),
+                (vp.left - 0.5).ceil(),
+                (vp.top - 0.5).ceil(),
+                (vp.right - 0.5).ceil(),
+                (vp.bottom - 0.5).ceil(),
             ),
-            (
-                well.x as f64 * dpi,
-                well.y as f64 * dpi,
-                (well.x + well.w) as f64 * dpi,
-                (well.y + well.h) as f64 * dpi,
-            ),
+            vp.well,
             dpi,
-        );
-        let relative_x = l.x - x0 as f64;
-        let relative_y = l.y - y0 as f64;
-        let ox = relative_x as f32;
-        let oy = relative_y as f32;
-        let scale = l.scale as f32;
-        let key = (
-            screen.pixels.as_ptr() as usize,
-            screen.width,
-            screen.height,
-            w,
-            h,
-            relative_x.to_bits(),
-            relative_y.to_bits(),
-            l.scale.to_bits(),
         );
         // Integer translation changes placement, not the local image or marks.
         self.origin = (x0, y0);
@@ -724,7 +867,80 @@ impl PreviewRenderer {
         live.data_mut().copy_from_slice(canvas.data());
         draw_live(live, state, progress.as_ref(), &ctx, &mut self.pixelations);
         blit_canvas(live, frame, (x0, y0));
+        self.live_extent = match (&progress, extra_live_items(state)) {
+            (Some(a), false) => live_paint_bounds(a, scale, ox, oy, dpi as f32, w, h),
+            _ => Some([0, 0, w, h]),
+        };
+        self.live_frame = Some((frame.width(), frame.height()));
     }
+
+    /// Repaint only the part of `frame` that a mark being drawn changed since
+    /// the previous `draw` or `draw_stroke` into the same frame. Returns that
+    /// part (left, top, right, bottom) in frame pixels, or `None` when the
+    /// caller must render a full frame instead; `frame` is then unchanged.
+    ///
+    /// The result equals a full `draw` inside the returned area. Outside it,
+    /// the frame keeps what the previous call wrote there, which already
+    /// matches, because the old and new marks both lie inside the area.
+    pub fn draw_stroke(
+        &mut self,
+        state: &OverlayState,
+        frame: &mut Pixmap,
+        view: &EditorView,
+        dpi: f64,
+    ) -> Option<[u32; 4]> {
+        if self.live_frame != Some((frame.width(), frame.height())) || extra_live_items(state) {
+            return None;
+        }
+        let vp = viewport(state, frame, view, dpi)?;
+        let (w, h) = (vp.x1 - vp.x0, vp.y1 - vp.y0);
+        if self.key != Some(vp.key) || self.origin != (vp.x0, vp.y0) {
+            return None;
+        }
+        let progress = state.in_progress()?;
+        if matches!(progress, Annotation::Spotlight { .. })
+            || annotation_bytes(&state.annotations) > 256 * 1024
+            || self.composed_meta
+                != Some((state.selected_index, dpi.to_bits(), crate::theme::mode()))
+            || self.composed_annotations != state.annotations
+        {
+            return None;
+        }
+        let (Some(canvas), Some(live)) = (&self.canvas, &mut self.live) else {
+            return None;
+        };
+        if (live.width(), live.height()) != (w, h) {
+            return None;
+        }
+        let new = live_paint_bounds(&progress, vp.scale, vp.ox, vp.oy, dpi as f32, w, h);
+        let dirty = union(self.live_extent, new);
+        if let Some(d) = dirty {
+            copy_rect(canvas, live, d, (0, 0));
+        }
+        let ctx = Ctx {
+            screen: &state.screenshot,
+            scale: vp.scale,
+            ox: vp.ox,
+            oy: vp.oy,
+            dpi: dpi as f32,
+            w,
+            h,
+        };
+        draw_live(live, state, Some(&progress), &ctx, &mut self.pixelations);
+        self.live_extent = new;
+        self.partial_frames += 1;
+        let d = dirty.unwrap_or([0, 0, 0, 0]);
+        copy_rect(live, frame, d, (vp.x0, vp.y0));
+        Some([d[0] + vp.x0, d[1] + vp.y0, d[2] + vp.x0, d[3] + vp.y0])
+    }
+}
+
+/// Live items other than the mark being drawn: typed text and the
+/// eyedropper swatch. Their extent is not tracked, so they force full frames.
+fn extra_live_items(state: &OverlayState) -> bool {
+    (state.text_input_active && !state.text_input_display().is_empty())
+        || (state.active_tool == crate::tools::ToolKind::Eyedropper
+            && state.eyedropper_preview.is_some())
 }
 
 /// Viewport mapping shared by the committed and live layers.

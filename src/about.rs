@@ -1,6 +1,8 @@
 //! An on-demand About window, independent of Windows notification settings.
 use std::sync::Arc;
 
+use crate::i18n::tr;
+
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 use winit::{
     event::{ElementState, MouseButton, WindowEvent},
@@ -38,7 +40,7 @@ pub fn open_support_page() -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         let explorer = std::env::var_os("WINDIR")
             .map(std::path::PathBuf::from)
-            .ok_or("Windows folder unavailable")?
+            .ok_or(crate::i18n::tr("Windows folder unavailable"))?
             .join("explorer.exe");
         std::process::Command::new(explorer)
             .arg(SUPPORT_URL)
@@ -49,7 +51,17 @@ pub fn open_support_page() -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Err("Opening a browser is Windows-only".into())
+        Err(crate::i18n::tr("Opening a browser is Windows-only").into())
+    }
+}
+
+/// Font size that fits `text` in `width`, shrinking from `size` to 10.5.
+fn fit_size(text: &str, size: f32, width: f32) -> f32 {
+    let natural = ui::measure(text, size);
+    if natural <= width {
+        size
+    } else {
+        (size * width / natural).max(10.5)
     }
 }
 
@@ -96,37 +108,42 @@ pub fn draw(frame: &mut Pixmap, close_hover: bool, support_hover: bool) {
         icons: &mut icons,
     };
     c.centered(220., 96., "Snipping Tool UL", 24., ui::ink());
-    c.centered(220., 131., &format!("Version {VERSION}"), 13., ui::muted());
+    let version = crate::i18n::trf("Version {version}", &[("version", &VERSION)]);
+    c.centered(220., 131., &version, 13., ui::muted());
     c.centered(
         220.,
         158.,
-        "Ultralight in performance, not features.",
-        14.,
+        tr("Ultralight in performance, not features."),
+        fit_size(tr("Ultralight in performance, not features."), 14., 400.),
         ui::ink(),
     );
     c.centered(
         220.,
         195.,
-        "Open source under the MIT license.",
-        12.,
+        tr("Open source under the MIT license."),
+        fit_size(tr("Open source under the MIT license."), 12., 400.),
         ui::muted(),
     );
     c.centered(
         220.,
         214.,
-        "Third-party notices are included with the app.",
-        12.,
+        tr("Third-party notices are included with the app."),
+        fit_size(
+            tr("Third-party notices are included with the app."),
+            12.,
+            400.,
+        ),
         ui::muted(),
     );
     c.button(
         support_rect(),
-        "Support on Ko-fi",
+        tr("Support on Ko-fi"),
         Some("coffee"),
         false,
         support_hover,
         true,
     );
-    c.button(close_rect(), "Close", None, true, close_hover, true);
+    c.button(close_rect(), tr("Close"), None, true, close_hover, true);
 }
 
 pub struct AboutWindow {
@@ -146,7 +163,7 @@ impl AboutWindow {
             event_loop
                 .create_window(
                     WindowAttributes::default()
-                        .with_title("About Snipping Tool UL")
+                        .with_title(format!("{} Snipping Tool UL", tr("About")))
                         .with_inner_size(winit::dpi::LogicalSize::new(WIDTH, HEIGHT))
                         .with_resizable(false)
                         .with_maximized(false)

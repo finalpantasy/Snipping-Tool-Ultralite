@@ -1,6 +1,7 @@
 //! Explicit current-user integration, run only from consented Settings or install.
 use crate::{
     geometry::Point,
+    i18n::tr,
     icons::IconCache,
     ui::{self, Canvas, Rect},
 };
@@ -12,6 +13,8 @@ pub const TAKEOVER_BUTTON: Rect = Rect {
     w: 264.,
     h: 34.,
 };
+/// Width of the wrapped text under the buttons (the Settings content width).
+const TEXT_W: f32 = 372.;
 pub const RESTORE_BUTTON: Rect = Rect {
     x: 24.,
     y: 310.,
@@ -36,76 +39,46 @@ pub fn draw_cached(
         scale,
         icons,
     };
-    c.label(24., 106., "Windows integration", 18., ui::ink());
+    c.label(24., 106., tr("Windows integration"), 18., ui::ink());
     c.label(
         24.,
         137.,
-        "Make UL the Snipping Tool result in Start search.",
+        tr("Make UL the Snipping Tool result in Start search."),
         12.,
         ui::muted(),
     );
     c.button(
         TAKEOVER_BUTTON,
         if pending {
-            "Applying..."
+            tr("Applying...")
         } else {
-            "Use as my Snipping Tool"
+            tr("Use as my Snipping Tool")
         },
         None,
         true,
         hovered.is_some_and(|p| TAKEOVER_BUTTON.contains(p)),
         !pending,
     );
-    c.label(
-        24.,
-        217.,
-        "Installs UL for this account, then removes",
-        12.,
-        ui::muted(),
+    let takeover = tr(
+        "Installs UL for this account, then removes Microsoft's Snipping Tool for this account.",
     );
-    c.label(
-        24.,
-        236.,
-        "Microsoft's Snipping Tool for this account.",
-        12.,
-        ui::muted(),
-    );
-    c.label(
-        24.,
-        260.,
-        "Win+Shift+S is not remapped. Capture hotkey is",
-        11.,
-        ui::muted(),
-    );
-    c.label(
-        24.,
-        278.,
-        "configured in General. Startup stays optional.",
-        11.,
-        ui::muted(),
-    );
+    for (i, line) in ui::wrap(takeover, 12., TEXT_W).iter().take(2).enumerate() {
+        c.label(24., 217. + i as f32 * 19., line, 12., ui::muted());
+    }
+    let hotkey = tr("Win+Shift+S is not remapped. Capture hotkey is configured in General. Startup stays optional.");
+    for (i, line) in ui::wrap(hotkey, 11., TEXT_W).iter().take(2).enumerate() {
+        c.label(24., 260. + i as f32 * 18., line, 11., ui::muted());
+    }
     c.button(
         RESTORE_BUTTON,
-        "Restore Microsoft from Store",
+        tr("Restore Microsoft from Store"),
         None,
         false,
         hovered.is_some_and(|p| RESTORE_BUTTON.contains(p)),
         !pending,
     );
-    for (i, line) in status
-        .chars()
-        .collect::<Vec<_>>()
-        .chunks(48)
-        .take(3)
-        .enumerate()
-    {
-        c.label(
-            24.,
-            362. + i as f32 * 18.,
-            &line.iter().collect::<String>(),
-            11.,
-            ui::muted(),
-        );
+    for (i, line) in ui::wrap(status, 11., TEXT_W).iter().take(3).enumerate() {
+        c.label(24., 362. + i as f32 * 18., line, 11., ui::muted());
     }
 }
 
@@ -182,7 +155,7 @@ pub fn install(
         drop(file);
         let powershell = std::env::var_os("WINDIR")
             .map(std::path::PathBuf::from)
-            .ok_or("Windows folder unavailable")?
+            .ok_or(tr("Windows folder unavailable"))?
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let mut command = Command::new(powershell);
         command
@@ -223,7 +196,7 @@ pub fn install(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (exe, replace, apply, interactive);
-        Err("Windows integration is Windows-only".into())
+        Err(tr("Windows integration is Windows-only").into())
     }
 }
 
@@ -233,7 +206,7 @@ pub fn restore_store() -> Result<(), String> {
         use std::{os::windows::process::CommandExt, process::Command};
         let explorer = std::env::var_os("WINDIR")
             .map(std::path::PathBuf::from)
-            .ok_or("Windows folder unavailable")?
+            .ok_or(tr("Windows folder unavailable"))?
             .join("explorer.exe");
         Command::new(explorer)
             .arg("ms-windows-store://pdp/?ProductId=9MZ95KL8MR0L")
@@ -244,6 +217,6 @@ pub fn restore_store() -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Err("Windows integration is Windows-only".into())
+        Err(tr("Windows integration is Windows-only").into())
     }
 }

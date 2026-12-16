@@ -704,7 +704,10 @@ fn render_toolbar(state: &mut OverlayState, selection: &Selection, pixmap: &mut 
     let mouse = crate::geometry::Point::new(state.last_mouse_pos.x, state.last_mouse_pos.y);
     if let Some(vis_idx) = toolbar.hit_test_dynamic(mouse, visible_count) {
         let btn_idx = visible[vis_idx];
-        let label = BUTTONS.get(btn_idx).map(|d| d.tooltip).unwrap_or("");
+        let label = BUTTONS
+            .get(btn_idx)
+            .map(|d| crate::i18n::tr(d.tooltip))
+            .unwrap_or("");
 
         if !label.is_empty() {
             let (btn_x, _btn_y, btn_w, _btn_h) = toolbar.button_rect(vis_idx);

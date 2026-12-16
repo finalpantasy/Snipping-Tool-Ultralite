@@ -281,17 +281,10 @@ impl BgraSnapshot {
         })?;
         let x = (i64::from(region.x) - i64::from(self.bounds.x)) as usize;
         let y = (i64::from(region.y) - i64::from(self.bounds.y)) as usize;
-        pixels.resize(len, 0);
         let source = self.bgra();
-        for (out, row) in pixels.chunks_exact_mut(row_bytes).zip(y..) {
+        for row in y..y + region.height as usize {
             let offset = row * stride + x * 4;
-            // GDI leaves the fourth byte undefined; RGBA consumers need 255.
-            for (o, p) in out
-                .chunks_exact_mut(4)
-                .zip(source[offset..offset + row_bytes].chunks_exact(4))
-            {
-                o.copy_from_slice(&[p[2], p[1], p[0], 255]);
-            }
+            append_bgrx_as_rgba(&mut pixels, &source[offset..offset + row_bytes]);
         }
         Ok(CapturedScreen {
             pixels,
@@ -311,5 +304,57 @@ impl Drop for BgraSnapshot {
             let _ = DeleteObject(self.bitmap);
             let _ = DeleteDC(self.dc);
         }
+    }
+}
+
+/// Append BGRX pixels as opaque RGBA (GDI leaves the fourth byte undefined).
+fn append_bgrx_as_rgba(out: &mut Vec<u8>, src: &[u8]) {
+    let start = out.len();
+    out.extend_from_slice(src);
+    for p in out[start..].chunks_exact_mut(4) {
+        let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+        // LE bytes of v are b g r x; the result needs r g b 255.
+        let rgba = (v & 0x0000_FF00) | ((v >> 16) & 0xFF) | ((v & 0xFF) << 16) | 0xFF00_0000;
+        p.copy_from_slice(&rgba.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_bgrx_as_rgba;
+
+    fn old(src: &[u8]) -> Vec<u8> {
+        let mut out = vec![0; src.len()];
+        for (o, p) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            o.copy_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+        out
+    }
+
+    fn synthetic(n: usize) -> Vec<u8> {
+        (0..n * 4).map(|i| (i * 31 + i / 7) as u8).collect()
+    }
+
+    #[test]
+    fn bgrx_swizzle_matches_per_pixel_conversion() {
+        let src = synthetic(1031);
+        let mut out = Vec::new();
+        append_bgrx_as_rgba(&mut out, &src);
+        assert_eq!(out, old(&src));
+    }
+
+    #[test]
+    #[ignore]
+    fn bgrx_swizzle_timing_4k() {
+        let src = synthetic(3840 * 2160);
+        let t = std::time::Instant::now();
+        let o = old(&src);
+        let old_t = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut out = Vec::with_capacity(src.len());
+        append_bgrx_as_rgba(&mut out, &src);
+        let new_t = t.elapsed();
+        assert_eq!(o, out);
+        eprintln!("old {old_t:?} new {new_t:?}");
     }
 }

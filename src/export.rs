@@ -1,4 +1,5 @@
 use crate::geometry::{Point, Size};
+use crate::i18n::{tr, trf};
 use crate::tools::{render_annotation, Annotation};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 
@@ -394,7 +395,7 @@ pub fn validate_image(pixels: &[u8], width: u32, height: u32) -> Result<(), Stri
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4));
     if width == 0 || height == 0 || len != Some(pixels.len()) {
-        return Err("Invalid image dimensions or RGBA buffer length".into());
+        return Err(tr("Invalid image dimensions or RGBA buffer length").into());
     }
     Ok(())
 }
@@ -444,9 +445,17 @@ fn copy_inner(
     let mut sequence = 0;
     // Windows: PNG and DIBV5 are built before the clipboard opens, then
     // published with bounded busy retries.
+    // Encode before taking the clipboard writer: an older copy that was mid
+    // encode used to hold it and delay a new snip's copy and its editor.
+    #[cfg(windows)]
+    if !crate::clipboard_queue::is_current(ticket) {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    let payload = crate::clipboard_image::prepare(pixels, width, height, png)?;
     #[cfg(windows)]
     let copied = crate::clipboard_queue::run(ticket, || {
-        let inside = crate::clipboard_image::write_with_png(pixels, width, height, png)?;
+        let inside = crate::clipboard_image::publish(payload)?;
         // Windows may count the change when the clipboard closes. One step
         // past the value read inside is still UL's copy; more means another
         // app wrote in between, so the copy is not claimed (Copy stays shown).
@@ -462,18 +471,7 @@ fn copy_inner(
     let _ = png;
     #[cfg(not(windows))]
     let copied = crate::clipboard_queue::run(ticket, || {
-        use arboard::{Clipboard, ImageData};
-
-        let mut clipboard =
-            Clipboard::new().map_err(|e| format!("Failed to open clipboard: {e}"))?;
-        let img = ImageData {
-            width: width as usize,
-            height: height as usize,
-            bytes: std::borrow::Cow::Borrowed(pixels),
-        };
-        clipboard
-            .set_image(img)
-            .map_err(|e| format!("Failed to copy image to clipboard: {e}"))
+        crate::clipboard_text::set_image(pixels, width, height)
     })?;
     // Sequence 0 marks an unconfirmed copy: it still succeeded.
     Ok(copied.then_some(sequence))
@@ -523,13 +521,36 @@ pub fn choose_save_path(initial_dir: Option<&std::path::Path>) -> Option<std::pa
         .to_string();
     let mut dialog = rfd::FileDialog::new()
         .set_file_name(&name)
-        .add_filter("PNG Image", &["png"])
-        .add_filter("JPEG Image", &["jpg", "jpeg"])
-        .add_filter("WebP Image", &["webp"]);
+        .add_filter(tr("PNG Image"), &["png"])
+        .add_filter(tr("JPEG Image"), &["jpg", "jpeg"])
+        .add_filter(tr("WebP Image"), &["webp"]);
     if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
-    dialog.save_file().map(with_image_extension)
+    let chosen = dialog.save_file()?;
+    let saved = with_image_extension(chosen.clone());
+    // The dialog asked about overwriting the typed name only. When ".png"
+    // was added, never replace a different existing file without asking.
+    if saved != chosen && saved.exists() {
+        return Some(free_name(&saved));
+    }
+    Some(saved)
+}
+
+/// `name (2).png`, `name (3).png`... the first that does not exist yet.
+pub fn free_name(path: &std::path::Path) -> std::path::PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2..10_000)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// A typed name such as `shot.bmp` or `notes.final` would otherwise get PNG
@@ -574,7 +595,7 @@ pub fn save_image_to_path(
     path: &std::path::Path,
 ) -> Result<(), String> {
     validate_image(&pixels, width, height)?;
-    let img = image::RgbaImage::from_raw(width, height, pixels).ok_or("Invalid image")?;
+    let img = image::RgbaImage::from_raw(width, height, pixels).ok_or(tr("Invalid image"))?;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -603,11 +624,11 @@ pub fn save_image_to_path(
     })();
     if let Err(e) = encoded {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("Failed to save image: {e}"));
+        return Err(trf("Failed to save image: {e}", &[("e", &e)]));
     }
     std::fs::rename(&part, path).map_err(|e| {
         let _ = std::fs::remove_file(&part);
-        format!("Failed to save image: {e}")
+        trf("Failed to save image: {e}", &[("e", &e)])
     })
 }
 
@@ -620,7 +641,7 @@ fn reserve_save_file(
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = path
         .file_name()
-        .ok_or("Save destination must name a file")?;
+        .ok_or(tr("Save destination must name a file"))?;
     for _ in 0..128 {
         let mut part_name = name.to_owned();
         part_name.push(format!(
@@ -636,10 +657,10 @@ fn reserve_save_file(
         {
             Ok(file) => return Ok((part, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Failed to create save file: {e}")),
+            Err(e) => return Err(trf("Failed to create save file: {e}", &[("e", &e)])),
         }
     }
-    Err("Unable to reserve a temporary save file; existing files were preserved".into())
+    Err(tr("Unable to reserve a temporary save file; existing files were preserved").into())
 }
 
 fn save_auto_png(
@@ -651,19 +672,20 @@ fn save_auto_png(
 ) -> Result<std::path::PathBuf, String> {
     use std::io::Write;
     validate_image(pixels, width, height)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create auto-save folder: {e}"))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| trf("Failed to create auto-save folder: {e}", &[("e", &e)]))?;
     // Encode into a staging file, then claim the final name without replacing
     // anything. A crash or power loss mid-encode leaves only a .part file, never
     // a truncated PNG that sync clients upload or Explorer lists as a capture.
     let (part, file) = reserve_save_file(&dir.join(format!("{stem}.png")))?;
     let mut writer = std::io::BufWriter::new(file);
     let written = crate::png_encode::encode_rgba_fast(pixels, width, height)
-        .map_err(|e| format!("Failed to encode auto-save: {e}"))
+        .map_err(|e| trf("Failed to encode auto-save: {e}", &[("e", &e)]))
         .and_then(|png| {
             writer
                 .write_all(&png)
                 .and_then(|()| writer.flush())
-                .map_err(|e| format!("Failed to write auto-save: {e}"))
+                .map_err(|e| trf("Failed to write auto-save: {e}", &[("e", &e)]))
         });
     drop(writer);
     if let Err(e) = written {
@@ -695,7 +717,7 @@ fn save_auto_png(
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     Err(e) => {
                         let _ = std::fs::remove_file(&part);
-                        return Err(format!("Failed to create auto-save file: {e}"));
+                        return Err(trf("Failed to create auto-save file: {e}", &[("e", &e)]));
                     }
                 }
                 return match std::fs::rename(&part, &path) {
@@ -703,14 +725,14 @@ fn save_auto_png(
                     Err(e) => {
                         let _ = std::fs::remove_file(&part);
                         let _ = std::fs::remove_file(&path);
-                        Err(format!("Failed to save auto-save: {e}"))
+                        Err(trf("Failed to save auto-save: {e}", &[("e", &e)]))
                     }
                 };
             }
         }
     }
     let _ = std::fs::remove_file(&part);
-    Err("Auto-save filename collision limit reached; existing captures were preserved.".into())
+    Err(tr("Auto-save filename collision limit reached; existing captures were preserved.").into())
 }
 
 #[cfg(test)]
