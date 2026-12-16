@@ -178,8 +178,16 @@ pub fn create_capturer() -> Result<Box<dyn ScreenCapture>, CaptureError> {
 
     #[cfg(target_os = "linux")]
     {
-        // X11 (or XWayland). Native Wayland capture via xdg-desktop-portal
-        // screencopy is not implemented yet — see capture/wayland.rs.
+        // X11 only. Under Wayland, XWayland returns a black or partial
+        // image, so say so instead of showing a wrong snip. Portal capture
+        // is not implemented yet (capture/wayland.rs).
+        if wayland_session() && std::env::var_os("SNIPPING_TOOL_UL_FORCE_X11").is_none() {
+            return Err(CaptureError::PlatformError(
+                "Wayland sessions are not supported yet. Log out and choose an X11 (Xorg) \
+                 session, then try again."
+                    .to_string(),
+            ));
+        }
         Ok(Box::new(x11::X11Capturer::new()?))
     }
 
@@ -250,4 +258,11 @@ mod bgrx_tests {
         assert!(bgrx_rows_to_rgba(&[0; 8], 2, 1, 4).is_err());
         assert!(bgrx_rows_to_rgba(&[], 0, 0, 0).is_err());
     }
+}
+
+/// The desktop session is Wayland (with or without XWayland).
+#[cfg(target_os = "linux")]
+pub fn wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
 }

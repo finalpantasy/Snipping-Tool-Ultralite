@@ -1,4 +1,5 @@
 //! Explicit image sharing. Anonymous Catbox needs no account; Imgur stays optional.
+use crate::i18n::{n_, tr, trf};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -36,10 +37,10 @@ impl UploadHost {
         match self {
             Self::Catbox => "Catbox",
             Self::Freeimage => "Freeimage.host",
-            Self::Litterbox1h => "Litterbox · 1 hour",
-            Self::Litterbox12h => "Litterbox · 12 hours",
-            Self::Litterbox24h => "Litterbox · 1 day",
-            Self::Litterbox72h => "Litterbox · 3 days",
+            Self::Litterbox1h => n_("Litterbox · 1 hour"),
+            Self::Litterbox12h => n_("Litterbox · 12 hours"),
+            Self::Litterbox24h => n_("Litterbox · 1 day"),
+            Self::Litterbox72h => n_("Litterbox · 3 days"),
         }
     }
     pub fn expiry(self) -> Option<&'static str> {
@@ -53,12 +54,12 @@ impl UploadHost {
     }
     pub fn disclosure(self) -> &'static str {
         match self {
-            Self::Catbox => "Anyone with the link can view it.",
-            Self::Freeimage => "Public upload; may appear on the host's website.",
-            Self::Litterbox1h => "Public link expires after 1 hour.",
-            Self::Litterbox12h => "Public link expires after 12 hours.",
-            Self::Litterbox24h => "Public link expires after 1 day.",
-            Self::Litterbox72h => "Public link expires after 3 days.",
+            Self::Catbox => n_("Anyone with the link can view it."),
+            Self::Freeimage => n_("Public upload; may appear on the host's website."),
+            Self::Litterbox1h => n_("Public link expires after 1 hour."),
+            Self::Litterbox12h => n_("Public link expires after 12 hours."),
+            Self::Litterbox24h => n_("Public link expires after 1 day."),
+            Self::Litterbox72h => n_("Public link expires after 3 days."),
         }
     }
 }
@@ -85,7 +86,7 @@ pub fn no_setup_request(
     boundary: &str,
 ) -> Result<UploadRequest, String> {
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("Expected a PNG image".into());
+        return Err(tr("Expected a PNG image").into());
     }
     let (endpoint, fields, file_field) = match host {
         UploadHost::Catbox => (
@@ -117,7 +118,10 @@ pub fn no_setup_request(
         1024 * 1024 * 1024
     };
     if png.len() > limit {
-        return Err(format!("Image exceeds {}'s file limit.", host.name()));
+        return Err(trf(
+            "Image exceeds {host}'s file limit.",
+            &[("host", &host.name())],
+        ));
     }
     Ok(UploadRequest {
         endpoint,
@@ -128,13 +132,13 @@ pub fn no_setup_request(
 
 pub fn no_setup_link(reply: &str, host: UploadHost) -> Result<String, String> {
     if reply.len() > 65_536 {
-        return Err("Image host response was too large.".into());
+        return Err(tr("Image host response was too large.").into());
     }
     if host == UploadHost::Freeimage {
         let data: serde_json::Value =
-            serde_json::from_str(reply).map_err(|_| "Invalid Freeimage.host response.")?;
+            serde_json::from_str(reply).map_err(|_| tr("Invalid Freeimage.host response."))?;
         if data["status_code"].as_u64() != Some(200) {
-            return Err("Freeimage.host did not accept the image.".into());
+            return Err(tr("Freeimage.host did not accept the image.").into());
         }
         let url = data["image"]["url"].as_str().unwrap_or("");
         let path = url
@@ -143,7 +147,7 @@ pub fn no_setup_link(reply: &str, host: UploadHost) -> Result<String, String> {
         if path.is_some_and(valid_png_path) {
             return Ok(url.to_owned());
         }
-        return Err("Freeimage.host did not return a valid PNG link.".into());
+        return Err(tr("Freeimage.host did not return a valid PNG link.").into());
     }
     let url = reply.trim();
     let domain = if host == UploadHost::Catbox {
@@ -154,9 +158,9 @@ pub fn no_setup_link(reply: &str, host: UploadHost) -> Result<String, String> {
     if url.strip_prefix(domain).is_some_and(valid_png_path) {
         Ok(url.to_owned())
     } else {
-        Err(format!(
-            "{} did not return a valid image link.",
-            host.name()
+        Err(trf(
+            "{host} did not return a valid image link.",
+            &[("host", &host.name())],
         ))
     }
 }
@@ -188,7 +192,12 @@ pub fn upload_no_setup(png: &[u8], host: UploadHost) -> Result<String, String> {
         .post(request.endpoint)
         .set("Content-Type", &request.content_type)
         .send_bytes(&request.body)
-        .map_err(|e| format!("{} request failed: {e}", host.name()))?;
+        .map_err(|e| {
+            trf(
+                "{host} request failed: {e}",
+                &[("host", &host.name()), ("e", &e)],
+            )
+        })?;
     let reply = read_success_response(response, host.name(), 65_536)?;
     no_setup_link(&reply, host)
 }
@@ -200,7 +209,10 @@ fn read_success_response(
 ) -> Result<String, String> {
     let status = response.status();
     if !(200..300).contains(&status) {
-        return Err(format!("{service} returned HTTP status {status}."));
+        return Err(trf(
+            "{service} returned HTTP status {status}.",
+            &[("service", &service), ("status", &status)],
+        ));
     }
 
     let mut body = String::new();
@@ -210,7 +222,10 @@ fn read_success_response(
         .read_to_string(&mut body)
         .map_err(|e| e.to_string())?;
     if body.len() > max_bytes {
-        return Err(format!("{service} response was too large."));
+        return Err(trf(
+            "{service} response was too large.",
+            &[("service", &service)],
+        ));
     }
     Ok(body)
 }
@@ -359,7 +374,7 @@ pub fn host_name(config_client_id: &str) -> &'static str {
 
 pub fn upload_to_catbox(png_data: &[u8]) -> Result<String, String> {
     if !png_data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("Expected a PNG image".into());
+        return Err(tr("Expected a PNG image").into());
     }
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -381,7 +396,7 @@ pub fn upload_to_catbox(png_data: &[u8]) -> Result<String, String> {
             &format!("multipart/form-data; boundary={boundary}"),
         )
         .send_bytes(&body)
-        .map_err(|e| format!("Catbox request failed: {e}"))?;
+        .map_err(|e| trf("Catbox request failed: {e}", &[("e", &e)]))?;
     let reply = read_success_response(response, "Catbox", 4096)?;
     catbox_link(&reply)
 }
@@ -442,7 +457,7 @@ fn catbox_link(reply: &str) -> Result<String, String> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
         || path.contains("..")
     {
-        return Err("Catbox did not return a valid image link. Try again later.".into());
+        return Err(tr("Catbox did not return a valid image link. Try again later.").into());
     }
     Ok(url.to_owned())
 }
@@ -549,7 +564,7 @@ pub fn upload_to_imgur(png_data: &[u8], config_client_id: &str) -> Result<String
         .set("Authorization", &format!("Client-ID {}", client_id))
         .timeout(std::time::Duration::from_secs(30))
         .send_form(&[("image", &base64_image), ("type", "base64")])
-        .map_err(|e| format!("Upload failed: {}", e))?;
+        .map_err(|e| trf("Upload failed: {e}", &[("e", &e)]))?;
 
     let body = read_success_response(response, "Imgur", 65_536)?;
 
@@ -558,12 +573,12 @@ pub fn upload_to_imgur(png_data: &[u8], config_client_id: &str) -> Result<String
 
 fn parse_imgur_response(json: &str) -> Result<String, String> {
     let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|_| "Failed to parse Imgur response".to_string())?;
+        serde_json::from_str(json).map_err(|_| tr("Failed to parse Imgur response").to_string())?;
     let status = value["status"].as_u64();
     if value["success"].as_bool() != Some(true)
         || !status.is_some_and(|status| (200..300).contains(&status))
     {
-        return Err("Imgur did not accept the image.".into());
+        return Err(tr("Imgur did not accept the image.").into());
     }
 
     let link = value["data"]["link"].as_str().unwrap_or("");
@@ -571,7 +586,7 @@ fn parse_imgur_response(json: &str) -> Result<String, String> {
     if valid_imgur_image_path(path) {
         Ok(link.to_owned())
     } else {
-        Err("Imgur did not return a valid image link.".into())
+        Err(tr("Imgur did not return a valid image link.").into())
     }
 }
 

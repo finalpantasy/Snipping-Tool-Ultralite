@@ -420,14 +420,14 @@ impl OverlayState {
         ))
     }
 
-    pub fn export_failure_message(&self) -> &'static str {
+    pub fn export_failure_message(&self) -> &str {
         if self
             .export_canvas_bounds()
             .is_some_and(|b| b.export_size().is_none())
         {
-            "Canvas is too large. Move or resize annotations closer to the image."
+            crate::i18n::tr("Canvas is too large. Move or resize annotations closer to the image.")
         } else {
-            "Could not prepare the image. Your image is still here; try again."
+            crate::i18n::tr("Could not prepare the image. Your image is still here; try again.")
         }
     }
 

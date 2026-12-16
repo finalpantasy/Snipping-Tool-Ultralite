@@ -69,7 +69,8 @@ pub fn write_drag_file(
     height: u32,
 ) -> Result<PathBuf, String> {
     crate::export::validate_image(pixels, width, height)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not prepare the drag: {e}"))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| crate::i18n::trf("Could not prepare the drag: {e}", &[("e", &e)]))?;
     remove_old_files(dir);
     let stamp = chrono::Local::now()
         .format("Snip %Y-%m-%d %H.%M.%S")
@@ -85,7 +86,8 @@ pub fn write_drag_file(
         .find(|p| !p.exists())
         .unwrap_or_else(|| dir.join(format!("{stamp}.png")));
     let png = crate::clipboard_image::encode_png(pixels, width, height)?;
-    std::fs::write(&path, png).map_err(|e| format!("Could not write the drag file: {e}"))?;
+    std::fs::write(&path, png)
+        .map_err(|e| crate::i18n::trf("Could not write the drag file: {e}", &[("e", &e)]))?;
     WRITTEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -113,19 +115,19 @@ pub fn drag_file(path: &Path) -> Result<bool, String> {
         // Already done by winit for its windows; repeating it is harmless.
         let _ = OleInitialize(None);
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)
-            .map_err(|e| format!("Could not prepare the drag: {e}"))?;
+            .map_err(|e| crate::i18n::trf("Could not prepare the drag: {e}", &[("e", &e)]))?;
         let data: IDataObject = item
             .BindToHandler(None, &BHID_DataObject)
-            .map_err(|e| format!("Could not prepare the drag: {e}"))?;
+            .map_err(|e| crate::i18n::trf("Could not prepare the drag: {e}", &[("e", &e)]))?;
         let effect = SHDoDragDrop(None, &data, None, DROPEFFECT_COPY)
-            .map_err(|e| format!("Drag failed: {e}"))?;
+            .map_err(|e| crate::i18n::trf("Drag failed: {e}", &[("e", &e)]))?;
         Ok(effect != DROPEFFECT_NONE)
     }
 }
 
 #[cfg(not(windows))]
 pub fn drag_file(_path: &Path) -> Result<bool, String> {
-    Err("Dragging images out is available on Windows".into())
+    Err(crate::i18n::tr("Dragging images out is available on Windows").into())
 }
 
 /// Encodes the image to a drag file in the temp folder and drags it.

@@ -227,10 +227,25 @@ fn streamed_png<R: std::io::BufRead + std::io::Seek>(
 pub fn load_thumbnails(scale: f32, cancel: &AtomicBool) -> ThumbnailLoad {
     let entries = crate::history::list_history();
     let stored_entries = entries.len();
-    let thumbnails = entries
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Thumbnail>>> = entries.iter().map(|_| Mutex::new(None)).collect();
+    let workers = entries.len().min(4);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = entries.get(i) else { break };
+                let decoded = decode_thumbnail(path, scale, cancel);
+                *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = decoded;
+            });
+        }
+    });
+    let thumbnails = slots
         .into_iter()
-        .take_while(|_| !cancel.load(Ordering::Relaxed))
-        .filter_map(|path| decode_thumbnail(&path, scale, cancel))
+        .filter_map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
         .collect();
     ThumbnailLoad {
         stored_entries,

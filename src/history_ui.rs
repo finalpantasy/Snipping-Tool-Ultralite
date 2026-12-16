@@ -7,6 +7,7 @@ use std::sync::{
     Arc,
 };
 
+use crate::i18n::{tr, trf};
 use tiny_skia::{Color as SkiaColor, Paint, Pixmap, Rect, Transform};
 use winit::window::Window;
 
@@ -58,6 +59,7 @@ pub struct HistoryWindow {
     thumbnail_scale: f32,
     pending: Option<Receiver<ThumbnailLoad>>,
     cancel_load: Arc<AtomicBool>,
+    pixmap: Option<Pixmap>,
 }
 
 impl HistoryWindow {
@@ -82,6 +84,7 @@ impl HistoryWindow {
             thumbnail_scale,
             pending: None,
             cancel_load: Arc::new(AtomicBool::new(false)),
+            pixmap: None,
         };
         history.refresh();
         history
@@ -158,9 +161,16 @@ impl HistoryWindow {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        let Some(mut pixmap) = Pixmap::new(pw.get(), ph.get()) else {
-            return;
+        let mut pixmap = match self.pixmap.take() {
+            Some(p) if p.width() == pw.get() && p.height() == ph.get() => p,
+            _ => {
+                let Some(p) = Pixmap::new(pw.get(), ph.get()) else {
+                    return;
+                };
+                p
+            }
         };
+        pixmap.fill(SkiaColor::TRANSPARENT);
         draw_history(
             &mut pixmap,
             &self.thumbnails,
@@ -181,11 +191,14 @@ impl HistoryWindow {
             }
             if let Err(e) = buffer.present() {
                 tracing::error!("History presentation failed: {e}");
+                self.pixmap = Some(pixmap);
                 return;
             }
         } else {
+            self.pixmap = Some(pixmap);
             return;
         }
+        self.pixmap = Some(pixmap);
         self.needs_redraw = false;
     }
 
@@ -275,7 +288,10 @@ impl HistoryWindow {
                             tracing::error!("Failed to copy history image: {error}");
                             let _ = notify_rust::Notification::new()
                                 .summary("Snipping Tool UL")
-                                .body(&format!("Could not copy this capture: {error}"))
+                                .body(&trf(
+                                    "Could not copy this capture: {error}",
+                                    &[("error", &error)],
+                                ))
                                 .timeout(4000)
                                 .show();
                         };
@@ -303,7 +319,7 @@ impl HistoryWindow {
                                 tracing::info!("Copied history image to clipboard");
                                 let _ = notify_rust::Notification::new()
                                     .summary("Snipping Tool UL")
-                                    .body("Copied to clipboard")
+                                    .body(tr("Copied to clipboard"))
                                     .timeout(2000)
                                     .show();
                             }
@@ -352,15 +368,15 @@ fn thumb_rect(thumbnails: &[Thumbnail], idx: usize, scroll: f32) -> (f32, f32, f
 fn empty_message(enabled: bool) -> (&'static str, &'static str, &'static str) {
     if enabled {
         (
-            "No saved captures",
-            "Your next screenshot will appear here.",
-            "Keeps the last 20 images locally on this PC.",
+            tr("No saved captures"),
+            tr("Your next screenshot will appear here."),
+            tr("Keeps the last 20 images locally on this PC."),
         )
     } else {
         (
-            "Capture history is off",
-            "Enable Keep capture history in Options > Settings > General.",
-            "Keeps the last 20 images locally. Auto-save is a separate option.",
+            tr("Capture history is off"),
+            tr("Enable Keep capture history in Options > Settings > General."),
+            tr("Keeps the last 20 images locally. Auto-save is a separate option."),
         )
     }
 }
@@ -391,12 +407,16 @@ fn draw_history(
 
     if thumbnails.is_empty() {
         let (title, detail, note) = if loading {
-            ("Loading captures...", "Preparing local thumbnails.", "")
+            (
+                tr("Loading captures..."),
+                tr("Preparing local thumbnails."),
+                "",
+            )
         } else if stored_entries > 0 {
             (
-                "Captures could not be displayed",
-                "Stored history images could not be decoded.",
-                "Use Clear All to remove them.",
+                tr("Captures could not be displayed"),
+                tr("Stored history images could not be decoded."),
+                tr("Use Clear All to remove them."),
             )
         } else {
             empty_message(history_enabled)
@@ -471,7 +491,7 @@ fn draw_history(
         pixmap,
         MARGIN,
         crate::ui::cap_centered_top(22., 16., scale),
-        "Recent captures",
+        tr("Recent captures"),
         16.0,
         crate::theme::text_normal(),
     );
@@ -501,7 +521,7 @@ fn draw_history(
         };
         let r = crate::ui::Rect::new(cx, cy, cw, ch);
         c.round(r, 6., bg, 1.);
-        c.centered_in(r, "Clear All", 12.0, crate::theme::text_normal());
+        c.centered_in(r, tr("Clear All"), 12.0, crate::theme::text_normal());
     }
 }
 

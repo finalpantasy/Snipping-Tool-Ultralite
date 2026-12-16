@@ -3152,17 +3152,19 @@ dependencies = [
 
 [[package]]
 name = "snipping-tool-ul"
-version = "0.3.31"
+version = "0.3.32"
 dependencies = [
  "arboard",
  "base64",
  "chrono",
  "clap",
+ "core-foundation",
  "core-graphics",
  "crc32fast",
  "dirs",
  "fontdue",
  "global-hotkey",
+ "gtk",
  "image",
  "notify-rust",
  "png 0.18.1",

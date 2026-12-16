@@ -1,4 +1,5 @@
 //! Compact native capture window and shared dropdown model.
+use crate::i18n::{tr, trf};
 use crate::{
     config::WorkflowConfig,
     geometry::Point,
@@ -90,6 +91,36 @@ impl Target {
         }
     }
 }
+/// Shrinks `text` from `size` toward 10.5 px to fit `width`, then ellipsizes.
+pub fn fitted(text: &str, size: f32, width: f32) -> (String, f32) {
+    let natural = ui::measure(text, size);
+    if natural <= width {
+        return (text.to_string(), size);
+    }
+    let size = (size * width / natural).max(10.5).min(size);
+    if ui::measure(text, size) <= width {
+        return (text.to_string(), size);
+    }
+    let mut out: String = text.to_string();
+    while !out.is_empty() && ui::measure(&format!("{out}…"), size) > width {
+        out.pop();
+    }
+    (format!("{}…", out.trim_end()), size)
+}
+
+/// Ellipsizes a button label that would overflow a `width`-wide button.
+pub(crate) fn clip_button(text: &str, width: f32, icon: bool, chevron: bool) -> String {
+    let room = width - 16. - if icon { 24. } else { 0. } - if chevron { 12. } else { 0. };
+    if ui::measure(text, 13.) <= room {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    while !out.is_empty() && ui::measure(&format!("{out}…"), 13.) > room {
+        out.pop();
+    }
+    format!("{}…", out.trim_end())
+}
+
 pub struct Model {
     pub mode: CaptureMode,
     pub delay: u32,
@@ -167,7 +198,7 @@ impl Model {
         {
             return None;
         }
-        let text = format!("Update available: {version}");
+        let text = trf("Update available: {version}", &[("version", version)]);
         let width = ui::measure(&text, 11.);
         Some((Rect::new(638. - width - 4., 74., width + 8., 22.), text))
     }
@@ -241,26 +272,81 @@ impl Model {
             ui::muted(),
         );
     }
+    /// The editor's Copy, Save and Upload buttons, right-aligned beside the
+    /// gear and as wide as their translated labels.
+    fn editor_right(&self, w: f32) -> [Rect; 3] {
+        let fit = |texts: &[&str], min: f32| {
+            let text = texts.iter().map(|t| ui::measure(t, 13.)).fold(0., f32::max);
+            (text + 16. + 24. + 4.).clamp(min, 170.)
+        };
+        let upload_w = fit(&[tr("Upload"), self.upload_feedback.button_label()], 96.);
+        let save_w = fit(&[tr("Save")], 80.);
+        let copy_w = fit(&[tr("Copy"), tr("Copied")], 82.);
+        let upload = Rect::new(w - 35. - upload_w, 15., upload_w, 32.);
+        let save = Rect::new(upload.x - 8. - save_w, 15., save_w, 32.);
+        let copy = Rect::new(save.x - 8. - copy_w, 15., copy_w, 32.);
+        [copy, save, upload]
+    }
+    /// The home window's Options button, right-aligned and as wide as its label.
+    fn home_options(w: f32) -> Rect {
+        let width = (ui::measure(tr("Options"), 13.) + 16. + 24. + 4.).clamp(95., 150.);
+        Rect::new(w - 18. - width, 15., width, 32.)
+    }
+    /// New, capture mode and delay, sized to their translated labels. They keep
+    /// the English widths as a minimum and shrink together only when the
+    /// buttons on the right leave too little room.
+    fn left_bar(&self, w: f32, editor: bool) -> [Rect; 3] {
+        let natural = |texts: &[&str], chevron: bool| {
+            let text = texts.iter().map(|t| ui::measure(t, 13.)).fold(0., f32::max);
+            text + 16. + 24. + if chevron { 12. } else { 0. } + 4.
+        };
+        let seconds = trf("{seconds} s", &[("seconds", &10)]);
+        let wanted = [
+            natural(&[tr("New")], false).max(84.),
+            natural(&[tr("Rectangle"), tr("Window"), tr("Full screen")], true).max(128.),
+            natural(&[tr("Delay"), &seconds], true).max(95.),
+        ];
+        let right = if editor {
+            self.editor_right(w)[0].x
+        } else if self.has_image {
+            Self::home_options(w).x - 104.
+        } else {
+            Self::home_options(w).x
+        };
+        let (start, gap) = (18., 10.);
+        let room = (right - 12. - start - gap * 2.).max(150.);
+        let total: f32 = wanted.iter().sum();
+        let scale = if total > room { room / total } else { 1. };
+        let mut x = start;
+        wanted.map(|want| {
+            let r = Rect::new(x, 15., (want * scale).floor(), 32.);
+            x += r.w + gap;
+            r
+        })
+    }
     pub fn bar_targets(&self, w: f32, editor: bool) -> Vec<Target> {
+        let [new, modes, delay] = self.left_bar(w, editor);
         let mut t = vec![
-            Target::new(18., 15., 84., 32., Action::New),
-            Target::new(114., 15., 128., 32., Action::ToggleModes),
-            Target::new(250., 15., 95., 32., Action::ToggleDelay),
+            Target::new(new.x, new.y, new.w, new.h, Action::New),
+            Target::new(modes.x, modes.y, modes.w, modes.h, Action::ToggleModes),
+            Target::new(delay.x, delay.y, delay.w, delay.h, Action::ToggleDelay),
         ];
         if editor {
+            let [copy, save, upload] = self.editor_right(w);
             t.extend([
-                Target::new(w - 309., 15., 82., 32., Action::Button(22)),
-                Target::new(w - 219., 15., 80., 32., Action::Button(23)),
-                Target::new(w - 131., 15., 96., 32., Action::Upload),
+                Target::new(copy.x, copy.y, copy.w, copy.h, Action::Button(22)),
+                Target::new(save.x, save.y, save.w, save.h, Action::Button(23)),
+                Target::new(upload.x, upload.y, upload.w, upload.h, Action::Upload),
                 Target::new(w - 33., 15., 28., 32., Action::ToggleOptions),
             ]);
         } else {
             if self.has_image {
                 t.push(Target::new(w - 153., 15., 96., 32., Action::Upload));
             }
-            t.push(Target::new(w - 113., 15., 95., 32., Action::ToggleOptions));
+            let o = Self::home_options(w);
+            t.push(Target::new(o.x, o.y, o.w, o.h, Action::ToggleOptions));
             if let Some(upload) = t.iter_mut().find(|t| t.action == Action::Upload) {
-                upload.rect.x = w - 217.;
+                upload.rect.x = Self::home_options(w).x - 104.;
             }
         }
         t
@@ -417,22 +503,23 @@ impl Model {
         c.round(Rect::new(0., 0., w, 62.), 0., ui::base(), 1.0);
         c.round(Rect::new(0., 61., w, 1.), 0., ui::muted(), 0.10);
         let h = |a| self.hovered == Some(a);
+        let [new, modes, delay] = self.left_bar(w, editor);
         c.button(
-            Rect::new(18., 15., 84., 32.),
-            "New",
+            new,
+            &clip_button(tr("New"), new.w, true, false),
             Some("plus"),
             true,
             h(Action::New),
             true,
         );
         let name = match self.mode {
-            CaptureMode::Region => "Rectangle",
-            CaptureMode::Window => "Window",
-            CaptureMode::FullScreen => "Full screen",
+            CaptureMode::Region => tr("Rectangle"),
+            CaptureMode::Window => tr("Window"),
+            CaptureMode::FullScreen => tr("Full screen"),
         };
         c.dropdown(
-            Rect::new(114., 15., 128., 32.),
-            name,
+            modes,
+            &clip_button(name, modes.w, true, true),
             match self.mode {
                 CaptureMode::Region => "crop",
                 CaptureMode::Window => "window",
@@ -441,12 +528,17 @@ impl Model {
             h(Action::ToggleModes),
         );
         c.dropdown(
-            Rect::new(250., 15., 95., 32.),
-            &if self.delay == 0 {
-                "Delay".into()
-            } else {
-                format!("{} s", self.delay)
-            },
+            delay,
+            &clip_button(
+                &if self.delay == 0 {
+                    tr("Delay").to_string()
+                } else {
+                    trf("{seconds} s", &[("seconds", &self.delay)])
+                },
+                delay.w,
+                true,
+                true,
+            ),
             "clock",
             h(Action::ToggleDelay),
         );
@@ -456,25 +548,40 @@ impl Model {
             let flash = self
                 .flash_until
                 .is_some_and(|t| t > std::time::Instant::now());
+            let [copy, save, upload] = self.editor_right(w);
             c.button(
-                Rect::new(w - 309., 15., 82., 32.),
-                if self.copied { "Copied" } else { "Copy" },
+                copy,
+                &clip_button(
+                    if self.copied {
+                        tr("Copied")
+                    } else {
+                        tr("Copy")
+                    },
+                    copy.w,
+                    true,
+                    false,
+                ),
                 Some(if self.copied { "check" } else { "copy" }),
                 !self.copied || flash,
                 h(Action::Button(22)),
                 true,
             );
             c.button(
-                Rect::new(w - 219., 15., 80., 32.),
-                "Save",
+                save,
+                &clip_button(tr("Save"), save.w, true, false),
                 Some("save"),
                 false,
                 h(Action::Button(23)),
                 true,
             );
             c.button(
-                Rect::new(w - 131., 15., 96., 32.),
-                self.upload_feedback.button_label(),
+                upload,
+                &clip_button(
+                    self.upload_feedback.button_label(),
+                    upload.w,
+                    !self.upload_feedback.visible(),
+                    false,
+                ),
                 if self.upload_feedback.visible() {
                     None
                 } else {
@@ -493,8 +600,13 @@ impl Model {
             // Before the first snip there is nothing to upload.
             if self.has_image {
                 c.button(
-                    Rect::new(w - 217., 15., 96., 32.),
-                    self.upload_feedback.button_label(),
+                    Rect::new(Self::home_options(w).x - 104., 15., 96., 32.),
+                    &clip_button(
+                        self.upload_feedback.button_label(),
+                        96.,
+                        !self.upload_feedback.visible(),
+                        false,
+                    ),
                     if self.upload_feedback.visible() {
                         None
                     } else {
@@ -506,8 +618,8 @@ impl Model {
                 );
             }
             c.button(
-                Rect::new(w - 113., 15., 95., 32.),
-                "Options",
+                Self::home_options(w),
+                &clip_button(tr("Options"), Self::home_options(w).w, true, false),
                 Some("gear"),
                 false,
                 h(Action::ToggleOptions),
@@ -532,32 +644,32 @@ impl Model {
             let x = (w - 360.) / 2.;
             c.round(Rect::new(x, 82., 360., 158.), 12., ui::panel(), 1.);
             c.icon("upload", x + 18., 99., 20., ui::accent());
-            c.label(x + 48., 99., "Create a public image link?", 16., ui::ink());
-            c.label(
-                x + 18.,
-                137.,
-                &format!(
-                    "Your image will be uploaded to {}.",
-                    self.workflow.upload_host.label()
+            let (title, size) = fitted(tr("Create a public image link?"), 16., 300.);
+            c.label(x + 48., 99., &title, size, ui::ink());
+            let (line, size) = fitted(
+                &trf(
+                    "Your image will be uploaded to {host}.",
+                    &[("host", &crate::i18n::tr(self.workflow.upload_host.label()))],
                 ),
                 13.,
-                ui::ink(),
+                324.,
             );
-            c.label(
-                x + 18.,
-                159.,
-                self.workflow.upload_host.disclosure(),
-                12.,
-                ui::muted(),
-            );
+            c.label(x + 18., 137., &line, size, ui::ink());
+            let (line, size) = fitted(tr(self.workflow.upload_host.disclosure()), 12., 324.);
+            c.label(x + 18., 159., &line, size, ui::muted());
             for t in self.menu_targets(w) {
                 c.button(
                     t.rect,
-                    if t.action == Action::CancelUpload {
-                        "Cancel"
-                    } else {
-                        "Upload publicly"
-                    },
+                    &clip_button(
+                        if t.action == Action::CancelUpload {
+                            tr("Cancel")
+                        } else {
+                            tr("Upload publicly")
+                        },
+                        t.rect.w,
+                        false,
+                        false,
+                    ),
                     None,
                     t.action == Action::ConfirmPublicUpload,
                     self.hovered == Some(t.action),
@@ -589,7 +701,11 @@ impl Model {
             1.0,
         );
         if self.menu == Menu::Options {
-            for (label, y) in [("Capture", 60.), ("Sharing", 180.), ("App", 268.)] {
+            for (label, y) in [
+                (tr("Capture"), 60.),
+                (tr("Sharing"), 180.),
+                (tr("App"), 268.),
+            ] {
                 c.label(first.x + 12., y, label, 11., ui::muted());
             }
             c.round(
@@ -603,7 +719,7 @@ impl Model {
             c.label(
                 first.x + 12.,
                 61.,
-                "Image host · No setup needed",
+                tr("Image host · No setup needed"),
                 11.,
                 ui::muted(),
             );
@@ -616,34 +732,37 @@ impl Model {
             let (label, selected) = match t.action {
                 Action::Mode(m) => (
                     match m {
-                        CaptureMode::Region => "Rectangle".into(),
-                        CaptureMode::Window => "Window".into(),
-                        CaptureMode::FullScreen => "Full screen".into(),
+                        CaptureMode::Region => tr("Rectangle").into(),
+                        CaptureMode::Window => tr("Window").into(),
+                        CaptureMode::FullScreen => tr("Full screen").into(),
                     },
                     m == self.mode,
                 ),
                 Action::SetDelay(s) => (
                     if s == 0 {
-                        "No delay".into()
+                        tr("No delay").into()
                     } else {
-                        format!("{} seconds", s)
+                        trf("{seconds} seconds", &[("seconds", &s)])
                     },
                     s == self.delay,
                 ),
                 Action::Preview => (
-                    "Open editor after capture".into(),
+                    tr("Open editor after capture").into(),
                     self.workflow.open_preview,
                 ),
-                Action::AutoSave => ("Auto-save screenshots".into(), self.workflow.auto_save),
+                Action::AutoSave => (tr("Auto-save screenshots").into(), self.workflow.auto_save),
                 Action::ConfirmUpload => (
-                    "Confirm before uploading".into(),
+                    tr("Confirm before uploading").into(),
                     self.workflow.confirm_upload,
                 ),
-                Action::Connect => ("Image host".into(), false),
-                Action::SetHost(host) => (host.label().into(), self.workflow.upload_host == host),
-                Action::History => ("Capture history".into(), false),
-                Action::Settings => ("Settings & appearance".into(), false),
-                Action::Quit => ("Quit Snipping Tool UL".into(), false),
+                Action::Connect => (tr("Image host").into(), false),
+                Action::SetHost(host) => (
+                    crate::i18n::tr(host.label()).into(),
+                    self.workflow.upload_host == host,
+                ),
+                Action::History => (tr("Capture history").into(), false),
+                Action::Settings => (tr("Settings & appearance").into(), false),
+                Action::Quit => (tr("Quit Snipping Tool UL").into(), false),
                 _ => continue,
             };
             let icon = match t.action {
@@ -665,22 +784,24 @@ impl Model {
                 16.,
                 ui::muted(),
             );
+            let (label, size) = fitted(&label, 13., t.rect.w - 36. - 56.);
             c.label(
                 t.rect.x + 36.,
                 t.rect.y + if self.menu == Menu::Hosts { 3. } else { 7. },
                 &label,
-                13.,
+                size,
                 ui::ink(),
             );
             if let Action::SetHost(host) = t.action {
                 let detail = match host {
-                    crate::upload::UploadHost::Catbox => "No account · Original PNG",
+                    crate::upload::UploadHost::Catbox => tr("No account · Original PNG"),
                     crate::upload::UploadHost::Freeimage => {
-                        "Public sharing · May appear on the host's site"
+                        tr("Public sharing · May appear on the host's site")
                     }
-                    _ => "Temporary · Deletes automatically",
+                    _ => tr("Temporary · Deletes automatically"),
                 };
-                c.label(t.rect.x + 36., t.rect.y + 22., detail, 10., ui::muted());
+                let (detail, size) = fitted(detail, 10., t.rect.w - 44.);
+                c.label(t.rect.x + 36., t.rect.y + 22., &detail, size, ui::muted());
             }
             if matches!(
                 t.action,
@@ -710,7 +831,7 @@ impl Model {
                 c.label(
                     r.x - 26.,
                     r.y + 1.,
-                    if selected { "On" } else { "Off" },
+                    if selected { tr("On") } else { tr("Off") },
                     11.,
                     ui::muted(),
                 );
@@ -735,14 +856,19 @@ impl Model {
                 if t.action == Action::History {
                     let r = Rect::new(t.rect.x + t.rect.w - 122., t.rect.y + 6., 94., 20.);
                     c.round(r, 6., crate::theme::bg_3(), 1.);
-                    c.centered_in(
-                        r,
+                    let (state_text, size) = fitted(
                         if self.history_enabled {
-                            "Currently on"
+                            tr("Currently on")
                         } else {
-                            "Currently off"
+                            tr("Currently off")
                         },
                         11.,
+                        r.w - 8.,
+                    );
+                    c.centered_in(
+                        r,
+                        &state_text,
+                        size,
                         if self.history_enabled {
                             ui::focus_color()
                         } else {
@@ -781,16 +907,18 @@ impl Model {
             .find(|t| Some(t.action) == self.hovered)
         {
             let text = match t.action {
-                Action::New => "Start a new capture",
-                Action::ToggleModes => "Choose rectangle, window, or full screen",
-                Action::ToggleDelay => "Wait before starting a capture",
-                Action::Upload => "Upload publicly and copy a share link",
-                Action::ToggleOptions => "Capture preferences, sharing, and settings",
+                Action::New => tr("Start a new capture"),
+                Action::ToggleModes => tr("Choose rectangle, window, or full screen"),
+                Action::ToggleDelay => tr("Wait before starting a capture"),
+                Action::Upload => tr("Upload publicly and copy a share link"),
+                Action::ToggleOptions => tr("Capture preferences, sharing, and settings"),
                 Action::Button(22) if self.copied => {
-                    "Copied as shown. Drag this button into an app to drop a file"
+                    tr("Copied as shown. Drag this button into an app to drop a file")
                 }
-                Action::Button(22) => "Click to copy (Ctrl+C), or drag into an app to drop a file",
-                Action::Button(23) => "Save image with annotations (Ctrl+S)",
+                Action::Button(22) => {
+                    tr("Click to copy (Ctrl+C), or drag into an app to drop a file")
+                }
+                Action::Button(23) => tr("Save image with annotations (Ctrl+S)"),
                 _ => return,
             };
             c.hint(t.rect, text, false);
@@ -807,14 +935,14 @@ impl Model {
         };
         self.render_bar(&mut c, WIDTH as f32, false);
         if self.connecting {
-            c.label(104., 103., "Optional Imgur connection", 19., ui::ink());
-            c.label(
-                104.,
-                137.,
-                "Default uploads need no setup. Clear this field to use Catbox.",
+            let (title, size) = fitted(tr("Optional Imgur connection"), 19., 452.);
+            c.label(104., 103., &title, size, ui::ink());
+            let (note, size) = fitted(
+                tr("Default uploads need no setup. Clear this field to use Catbox."),
                 12.,
-                ui::muted(),
+                452.,
             );
+            c.label(104., 137., &note, size, ui::muted());
             c.round(Rect::new(104., 171., 452., 40.), 7., ui::panel(), 0.85);
             c.label(
                 116.,
@@ -825,7 +953,7 @@ impl Model {
             );
             c.button(
                 Rect::new(104., 236., 146., 32.),
-                "Save connection",
+                &clip_button(tr("Save connection"), 146., false, false),
                 None,
                 true,
                 self.hovered == Some(Action::SaveConnection),
@@ -833,7 +961,7 @@ impl Model {
             );
             c.button(
                 Rect::new(260., 236., 86., 32.),
-                "Cancel",
+                &clip_button(tr("Cancel"), 86., false, false),
                 None,
                 false,
                 self.hovered == Some(Action::CancelConnection),
@@ -842,17 +970,18 @@ impl Model {
         } else if self.menu == Menu::None {
             // The upload result panel covers the right of this line.
             let shortcut = match &self.repeat_hotkey {
-                Some(repeat) if !self.upload_feedback.visible() => {
-                    format!("Shortcut  {}   Same area  {repeat}", self.hotkey)
-                }
-                _ => format!("Shortcut  {}", self.hotkey),
+                Some(repeat) if !self.upload_feedback.visible() => trf(
+                    "Shortcut  {hotkey}   Same area  {repeat}",
+                    &[("hotkey", &self.hotkey), ("repeat", repeat)],
+                ),
+                _ => trf("Shortcut  {hotkey}", &[("hotkey", &self.hotkey)]),
             };
             c.label(20., 77., &shortcut, 12., ui::ink());
             let label = if self.status.is_empty() {
                 if self.workflow.open_preview {
-                    "Copies immediately · Opens preview"
+                    tr("Copies immediately · Opens preview")
                 } else {
-                    "Copies immediately · Preview off"
+                    tr("Copies immediately · Preview off")
                 }
             } else {
                 &self.status

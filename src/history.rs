@@ -147,7 +147,9 @@ fn migrate_legacy(dir: &std::path::Path) {
         }
     }
     let _ = std::fs::remove_dir(&legacy); // only removes if now empty
+    LEGACY_MIGRATED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
+static LEGACY_MIGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn ensure_dir() -> Result<PathBuf, String> {
     let dir = history_dir().ok_or("No local data directory")?;
@@ -247,7 +249,9 @@ pub fn list_history() -> Vec<PathBuf> {
     let Some(dir) = history_dir() else {
         return vec![];
     };
-    migrate_legacy(&dir);
+    if !LEGACY_MIGRATED.load(std::sync::atomic::Ordering::Relaxed) {
+        migrate_legacy(&dir);
+    }
     let mut entries = ordered_entries(&dir);
     entries.truncate(MAX_HISTORY);
     entries
@@ -329,13 +333,19 @@ fn ordered_entries(dir: &std::path::Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok())
+        .filter(|e| match e.file_type() {
+            Ok(t) if t.is_symlink() => e.path().is_file(),
+            Ok(t) => t.is_file(),
+            Err(_) => false,
+        })
         .map(|e| e.path())
-        .filter(|p| p.is_file() && is_history_image(p))
+        .filter(|p| is_history_image(p))
         .collect();
-    entries.sort_by(|a, b| {
-        history_stamp(b)
-            .cmp(&history_stamp(a))
-            .then_with(|| b.file_name().cmp(&a.file_name()))
+    entries.sort_by_cached_key(|p| {
+        (
+            std::cmp::Reverse(history_stamp(p)),
+            std::cmp::Reverse(p.file_name().map(|n| n.to_owned())),
+        )
     });
     entries
 }

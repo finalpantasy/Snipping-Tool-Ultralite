@@ -99,14 +99,14 @@ pub fn fetch_newer_release() -> Result<Option<Release>, String> {
 /// app are accepted.
 pub fn open_release_page(url: &str) -> Result<(), String> {
     if !url.starts_with(RELEASE_PAGE_PREFIX) {
-        return Err("Not a Snipping Tool UL release page".into());
+        return Err(crate::i18n::tr("Not a Snipping Tool UL release page").into());
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         let explorer = std::env::var_os("WINDIR")
             .map(std::path::PathBuf::from)
-            .ok_or("Windows folder unavailable")?
+            .ok_or(crate::i18n::tr("Windows folder unavailable"))?
             .join("explorer.exe");
         std::process::Command::new(explorer)
             .arg(url)
@@ -117,6 +117,6 @@ pub fn open_release_page(url: &str) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Err("Opening a browser is Windows-only".into())
+        Err(crate::i18n::tr("Opening a browser is Windows-only").into())
     }
 }

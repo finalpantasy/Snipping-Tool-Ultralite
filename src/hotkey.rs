@@ -57,7 +57,7 @@ pub fn binding_from_key(
 pub fn parse_binding(binding: &str) -> Result<(Modifiers, Code), String> {
     let parts: Vec<&str> = binding.split('+').collect();
     if parts.is_empty() {
-        return Err("Empty hotkey binding".into());
+        return Err(crate::i18n::tr("Empty hotkey binding").into());
     }
 
     let mut modifiers = Modifiers::empty();
@@ -68,7 +68,7 @@ pub fn parse_binding(binding: &str) -> Result<(Modifiers, Code), String> {
 
     let mut set_key = |code: Code, bare_ok: bool| -> Result<(), String> {
         if key_code.is_some() {
-            return Err("A hotkey can have only one non-modifier key".into());
+            return Err(crate::i18n::tr("A hotkey can have only one non-modifier key").into());
         }
         key_code = Some(code);
         needs_modifier = !bare_ok;
@@ -96,16 +96,25 @@ pub fn parse_binding(binding: &str) -> Result<(Modifiers, Code), String> {
             "f12" => set_key(Code::F12, true)?,
             s if s.len() == 1 => {
                 let c = s.chars().next().unwrap();
-                let code = char_to_code(c).ok_or_else(|| format!("Unknown hotkey key: {c}"))?;
+                let code = char_to_code(c)
+                    .ok_or_else(|| crate::i18n::trf("Unknown hotkey key: {c}", &[("c", &c)]))?;
                 set_key(code, false)?;
             }
-            other => return Err(format!("Unknown hotkey part: {other}")),
+            other => {
+                return Err(crate::i18n::trf(
+                    "Unknown hotkey part: {other}",
+                    &[("other", &other)],
+                ))
+            }
         }
     }
 
-    let code = key_code.ok_or("No key code found in hotkey binding")?;
+    let code = key_code.ok_or(crate::i18n::tr("No key code found in hotkey binding"))?;
     if needs_modifier && modifiers.is_empty() {
-        return Err("Add Ctrl, Alt, Shift or Win: a bare key would block normal typing".into());
+        return Err(crate::i18n::tr(
+            "Add Ctrl, Alt, Shift or Win: a bare key would block normal typing",
+        )
+        .into());
     }
     Ok((modifiers, code))
 }
@@ -167,8 +176,8 @@ pub fn repeat_binding(capture: &str) -> Option<String> {
 pub fn register_hotkey(binding: &str) -> Result<(GlobalHotKeyManager, u32), String> {
     let (modifiers, code) = parse_binding(binding)?;
 
-    let manager =
-        GlobalHotKeyManager::new().map_err(|e| format!("Failed to create hotkey manager: {e}"))?;
+    let manager = GlobalHotKeyManager::new()
+        .map_err(|e| crate::i18n::trf("Failed to create hotkey manager: {e}", &[("e", &e)]))?;
 
     if modifiers.is_empty() {
         tracing::warn!(
@@ -182,7 +191,7 @@ pub fn register_hotkey(binding: &str) -> Result<(GlobalHotKeyManager, u32), Stri
 
     manager
         .register(hotkey)
-        .map_err(|e| format!("Failed to register hotkey: {e}"))?;
+        .map_err(|e| crate::i18n::trf("Failed to register hotkey: {e}", &[("e", &e)]))?;
 
     Ok((manager, id))
 }

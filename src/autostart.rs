@@ -24,7 +24,10 @@ pub fn is_enabled() -> bool {
 /// an older instance still running after an upgrade cannot reclaim startup.
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     let exe = if enabled {
-        Some(std::env::current_exe().map_err(|e| format!("Failed to find current exe: {e}"))?)
+        Some(
+            std::env::current_exe()
+                .map_err(|e| crate::i18n::trf("Failed to find current exe: {e}", &[("e", &e)]))?,
+        )
     } else {
         None
     };
@@ -99,7 +102,7 @@ pub fn set_enabled_for(enabled: bool, exe_path: Option<&std::path::Path>) -> Res
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (enabled, exe_path);
-        Err("Auto-start is not supported on this platform".into())
+        Err(crate::i18n::tr("Auto-start is not supported on this platform").into())
     }
 }
 
@@ -222,7 +225,8 @@ fn is_enabled_linux() -> bool {
 
 #[cfg(target_os = "linux")]
 fn set_enabled_linux(enabled: bool, exe_path: Option<&std::path::Path>) -> Result<(), String> {
-    let path = autostart_desktop_path().ok_or("Could not determine config directory")?;
+    let path =
+        autostart_desktop_path().ok_or(crate::i18n::tr("Could not determine config directory"))?;
 
     if enabled {
         let exe = exe_path.ok_or("exe_path required when enabling autostart")?;

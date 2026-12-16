@@ -1,3 +1,5 @@
+use crate::i18n::{tr, trf};
+use std::cell::RefCell;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuItem};
 use tray_icon::{Icon, TrayIconBuilder};
 
@@ -8,6 +10,16 @@ pub struct TrayState {
     pub repeat_id: tray_icon::menu::MenuId,
     repeat_item: MenuItem,
     pub window_capture_id: tray_icon::menu::MenuId,
+    window_capture_item: MenuItem,
+    delay_items: [MenuItem; 3],
+    history_item: MenuItem,
+    settings_item: MenuItem,
+    about_item: MenuItem,
+    quit_item: MenuItem,
+    update_item: Option<MenuItem>,
+    update_version: String,
+    capture_hotkey: RefCell<Option<String>>,
+    repeat_hotkey: RefCell<Option<String>>,
     pub delay_3_id: tray_icon::menu::MenuId,
     pub delay_5_id: tray_icon::menu::MenuId,
     pub delay_10_id: tray_icon::menu::MenuId,
@@ -30,18 +42,22 @@ pub fn create_tray() -> Result<TrayState, String> {
 
     // Create menu with Capture, About, Quit
     let menu = Menu::new();
-    let capture_item = MenuItem::new("Capture screenshot", true, None);
-    let repeat_item = MenuItem::new("Snip same area again", true, None);
-    let window_capture_item = MenuItem::new("Capture Window", true, None);
-    let delay_3_item = MenuItem::new("Capture in 3s", true, None);
-    let delay_5_item = MenuItem::new("Capture in 5s", true, None);
-    let delay_10_item = MenuItem::new("Capture in 10s", true, None);
-    let history_item = MenuItem::new("History", true, None);
-    let autostart_item =
-        CheckMenuItem::new("Start on login", true, crate::autostart::is_enabled(), None);
-    let settings_item = MenuItem::new("Settings", true, None);
-    let about_item = MenuItem::new("About", true, None);
-    let quit_item = MenuItem::new("Quit", true, None);
+    let capture_item = MenuItem::new(tr("Capture screenshot"), true, None);
+    let repeat_item = MenuItem::new(tr("Snip same area again"), true, None);
+    let window_capture_item = MenuItem::new(tr("Capture Window"), true, None);
+    let delay_3_item = MenuItem::new(tr("Capture in 3s"), true, None);
+    let delay_5_item = MenuItem::new(tr("Capture in 5s"), true, None);
+    let delay_10_item = MenuItem::new(tr("Capture in 10s"), true, None);
+    let history_item = MenuItem::new(tr("History"), true, None);
+    let autostart_item = CheckMenuItem::new(
+        tr("Start on login"),
+        true,
+        crate::autostart::is_enabled(),
+        None,
+    );
+    let settings_item = MenuItem::new(tr("Settings"), true, None);
+    let about_item = MenuItem::new(tr("About"), true, None);
+    let quit_item = MenuItem::new(tr("Quit"), true, None);
     let capture_id = capture_item.id().clone();
     let repeat_id = repeat_item.id().clone();
     let window_capture_id = window_capture_item.id().clone();
@@ -80,6 +96,16 @@ pub fn create_tray() -> Result<TrayState, String> {
         repeat_id,
         repeat_item,
         window_capture_id,
+        window_capture_item,
+        delay_items: [delay_3_item, delay_5_item, delay_10_item],
+        history_item,
+        settings_item,
+        about_item,
+        quit_item,
+        update_item: None,
+        update_version: String::new(),
+        capture_hotkey: RefCell::new(None),
+        repeat_hotkey: RefCell::new(None),
         delay_3_id,
         delay_5_id,
         delay_10_id,
@@ -101,37 +127,72 @@ impl TrayState {
         if self.update_id.is_some() {
             return Ok(());
         }
-        let item = MenuItem::new(format!("Update available: {version}"), true, None);
+        let item = MenuItem::new(update_text(version), true, None);
         self.menu.prepend(&item).map_err(|e| e.to_string())?;
         self.update_id = Some(item.id().clone());
+        self.update_item = Some(item);
+        self.update_version = version.to_string();
         Ok(())
     }
 
     pub fn update_repeat_hotkey(&self, hotkey: Option<&str>) {
-        self.repeat_item.set_text(match hotkey {
-            Some(binding) => format!("Snip same area again\t{binding}"),
-            None => "Snip same area again".into(),
-        });
+        *self.repeat_hotkey.borrow_mut() = hotkey.map(str::to_string);
+        self.repeat_item.set_text(repeat_text(hotkey));
     }
 
     pub fn update_capture_hotkey(&self, hotkey: Option<&str>) {
+        *self.capture_hotkey.borrow_mut() = hotkey.map(str::to_string);
         let (label, tooltip) = capture_hotkey_text(hotkey);
         self.capture_item.set_text(label);
         if let Err(error) = self._tray.set_tooltip(Some(tooltip)) {
             tracing::warn!("Could not update capture shortcut tooltip: {error}");
         }
     }
+
+    /// Re-applies every label in the active language.
+    pub fn relabel(&self) {
+        let capture = self.capture_hotkey.borrow().clone();
+        let repeat = self.repeat_hotkey.borrow().clone();
+        self.update_capture_hotkey(capture.as_deref());
+        self.update_repeat_hotkey(repeat.as_deref());
+        self.window_capture_item.set_text(tr("Capture Window"));
+        self.delay_items[0].set_text(tr("Capture in 3s"));
+        self.delay_items[1].set_text(tr("Capture in 5s"));
+        self.delay_items[2].set_text(tr("Capture in 10s"));
+        self.history_item.set_text(tr("History"));
+        self.autostart_check.set_text(tr("Start on login"));
+        self.settings_item.set_text(tr("Settings"));
+        self.about_item.set_text(tr("About"));
+        self.quit_item.set_text(tr("Quit"));
+        if let Some(item) = &self.update_item {
+            item.set_text(update_text(&self.update_version));
+        }
+    }
+}
+
+fn update_text(version: &str) -> String {
+    trf("Update available: {version}", &[("version", &version)])
+}
+
+fn repeat_text(hotkey: Option<&str>) -> String {
+    match hotkey {
+        Some(binding) => format!("{}\t{binding}", tr("Snip same area again")),
+        None => tr("Snip same area again").to_string(),
+    }
 }
 
 fn capture_hotkey_text(hotkey: Option<&str>) -> (String, String) {
     match hotkey {
         Some(binding) => (
-            format!("Capture screenshot\t{binding}"),
-            format!("Snipping Tool UL\nCapture screenshot: {binding}"),
+            format!("{}\t{binding}", tr("Capture screenshot")),
+            format!("Snipping Tool UL\n{}: {binding}", tr("Capture screenshot")),
         ),
         None => (
-            "Capture screenshot (hotkey unavailable)".into(),
-            "Snipping Tool UL\nCapture hotkey unavailable. Use New or Settings.".into(),
+            tr("Capture screenshot (hotkey unavailable)").to_string(),
+            format!(
+                "Snipping Tool UL\n{}",
+                tr("Capture hotkey unavailable. Use New or Settings.")
+            ),
         ),
     }
 }

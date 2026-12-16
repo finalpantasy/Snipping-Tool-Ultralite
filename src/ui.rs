@@ -109,9 +109,12 @@ pub fn activate_completed_preview(window: &winit::window::Window) {
                     tracing::warn!("Could not raise capture preview: {error}");
                 }
             }
-            if GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd).as_bool() {
-                // Honor Windows focus restrictions without input injection,
-                // persistent topmost state, retries or changing OS settings.
+            if GetForegroundWindow() != hwnd
+                && !SetForegroundWindow(hwnd).as_bool()
+                && !foreground_through_attached_input(hwnd)
+            {
+                // Still refused: flash the taskbar button. No input injection,
+                // persistent topmost state or changed OS settings.
                 window
                     .request_user_attention(Some(winit::window::UserAttentionType::Informational));
             }
@@ -119,6 +122,39 @@ pub fn activate_completed_preview(window: &winit::window::Window) {
     }
     #[cfg(not(target_os = "windows"))]
     window.focus_window();
+}
+
+/// Windows refuses `SetForegroundWindow` when another app got the last input:
+/// a timed snip while the user clicked elsewhere, a full-screen or repeat-area
+/// snip from a hotkey, or a click in the app under the picker while the snip
+/// was being copied. Sharing input state with the foreground thread for one
+/// call is the documented way to hand focus over. Skipped when that app is not
+/// responding, since attaching to a hung queue could stall UL as well.
+#[cfg(target_os = "windows")]
+pub(crate) unsafe fn foreground_through_attached_input(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+        SetForegroundWindow,
+    };
+    let foreground = GetForegroundWindow();
+    if foreground.0.is_null() || IsHungAppWindow(foreground).as_bool() {
+        return false;
+    }
+    let theirs = GetWindowThreadProcessId(foreground, None);
+    let ours = GetCurrentThreadId();
+    if theirs == 0 || theirs == ours {
+        return false;
+    }
+    if !AttachThreadInput(ours, theirs, true).as_bool() {
+        return false;
+    }
+    let _ = BringWindowToTop(hwnd);
+    let raised = SetForegroundWindow(hwnd).as_bool();
+    let _ = AttachThreadInput(ours, theirs, false);
+    raised || GetForegroundWindow() == hwnd
 }
 
 #[cfg(target_os = "windows")]
@@ -130,7 +166,7 @@ fn capture_cloak(window: &winit::window::Window, cloaked: bool) -> Result<(), St
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle().map_err(|e| e.to_string())?;
     let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Capture controls have no Win32 window handle".into());
+        return Err(crate::i18n::tr("Capture controls have no Win32 window handle").into());
     };
     let hwnd = HWND(raw.hwnd.get() as _);
     unsafe {
@@ -487,4 +523,38 @@ pub fn not_a_drop_target(
     {
         attrs
     }
+}
+
+/// Break `text` into lines no wider than `max_w` at `size`. Breaks at spaces,
+/// and inside a word only when it alone is too wide (Chinese and Japanese have
+/// no spaces between words).
+pub fn wrap(text: &str, size: f32, max_w: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if measure(&candidate, size) <= max_w {
+            line = candidate;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        for ch in word.chars() {
+            line.push(ch);
+            if measure(&line, size) > max_w && line.chars().count() > 1 {
+                line.pop();
+                lines.push(std::mem::take(&mut line));
+                line.push(ch);
+            }
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }

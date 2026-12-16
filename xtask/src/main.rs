@@ -11,6 +11,7 @@
 
 mod chart;
 mod concepts;
+mod i18n;
 mod notices;
 mod package;
 mod png;
@@ -32,7 +33,7 @@ pub fn write_crlf(path: &Path, text: &str) -> Res<()> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo xtask <png-size <file> [--expect WxH] | package-windows [--out DIR] | notices | chart | concepts> [--root DIR]"
+        "usage: cargo xtask <png-size <file> [--expect WxH] | package-windows [--out DIR] | notices | chart | concepts | i18n> [--root DIR]"
     );
     ExitCode::from(2)
 }
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
         "notices" => notices::run(&root),
         "chart" => chart::run(&root),
         "concepts" => concepts::run(&root),
+        "i18n" => i18n::run(&root),
         _ => return usage(),
     };
     match result {
