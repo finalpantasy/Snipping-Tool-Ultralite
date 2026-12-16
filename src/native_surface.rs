@@ -91,6 +91,19 @@ impl Surface {
         self.present_soft(p.data(), p.width(), p.height())
     }
 
+    /// Present a frame of which only `r` (left, top, right, bottom) changed
+    /// since the last successful `present_consumed` or `present_region`.
+    /// Only the glass path keeps the previous frame on the GPU; on `Err` the
+    /// caller must redraw and present the whole frame with `present_consumed`.
+    pub fn present_region(&mut self, p: &mut tiny_skia::Pixmap, r: [u32; 4]) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        if let Backend::Glass(g) = &mut self.backend {
+            return g.present_region(p, r);
+        }
+        let _ = (p, r);
+        Err("partial presentation needs the glass path".into())
+    }
+
     #[cfg(target_os = "windows")]
     fn fall_back_to_soft(&mut self) -> Result<(), String> {
         {
@@ -281,6 +294,58 @@ impl Glass {
             swizzle(p.data_mut());
         }
         result
+    }
+
+    /// Swizzle and upload only `r` (left, top, right, bottom) of a frame whose
+    /// other pixels are unchanged since the last successful present. The rest
+    /// of the frame is already BGRA from `present_in_place`. On failure the
+    /// frame mixes formats, so the caller must redraw all of it.
+    fn present_region(&mut self, p: &mut tiny_skia::Pixmap, r: [u32; 4]) -> Result<(), String> {
+        use windows::Win32::Graphics::Direct2D::{Common::*, *};
+        let size = (p.width(), p.height());
+        let Some(bitmap) = self.bitmap.as_ref().filter(|_| size == self.size) else {
+            return Err("no retained bitmap of this size".into());
+        };
+        if r[2] > size.0 || r[3] > size.1 {
+            return Err("region outside the frame".into());
+        }
+        if r[0] >= r[2] || r[1] >= r[3] {
+            return Ok(());
+        }
+        let stride = size.0 as usize * 4;
+        let data = p.data_mut();
+        for y in r[1] as usize..r[3] as usize {
+            let row = &mut data[y * stride + r[0] as usize * 4..y * stride + r[2] as usize * 4];
+            for px in row.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        let rect = D2D_RECT_U {
+            left: r[0],
+            top: r[1],
+            right: r[2],
+            bottom: r[3],
+        };
+        let start = r[1] as usize * stride + r[0] as usize * 4;
+        unsafe {
+            bitmap
+                .CopyFromMemory(
+                    Some(&rect as *const _),
+                    data[start..].as_ptr() as _,
+                    stride as u32,
+                )
+                .map_err(|e| e.to_string())?;
+            self.target.BeginDraw();
+            self.target.Clear(None);
+            self.target.DrawBitmap(
+                bitmap,
+                None,
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+            );
+            self.target.EndDraw(None, None).map_err(|e| e.to_string())
+        }
     }
 
     unsafe fn upload_and_draw(&mut self, bgra: &[u8], size: (u32, u32)) -> Result<(), String> {

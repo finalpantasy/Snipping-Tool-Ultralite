@@ -171,6 +171,12 @@ struct App {
     /// capturing a new global-hotkey combination).
     settings_modifiers: ModifiersState,
     needs_redraw: bool,
+    /// Only a mark being drawn changed since the last frame. `needs_redraw`
+    /// wins: any other change draws a full frame.
+    stroke_redraw: bool,
+    /// The editor frame holds what was last presented, so a stroke frame may
+    /// update part of it.
+    preview_presented: bool,
     last_render: Instant,
     capture_at: Option<Instant>,
     _hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
@@ -273,6 +279,8 @@ impl App {
             modifiers: ModifiersState::empty(),
             settings_modifiers: ModifiersState::empty(),
             needs_redraw: false,
+            stroke_redraw: false,
+            preview_presented: false,
             last_render: Instant::now(),
             capture_at: None,
             _hotkey_manager: None,
@@ -2088,7 +2096,8 @@ impl App {
     }
 
     fn render_preview(&mut self) {
-        if !self.needs_redraw {
+        let stroke = std::mem::take(&mut self.stroke_redraw);
+        if !self.needs_redraw && !stroke {
             return;
         }
         let Some(window) = self.overlay_window.as_ref() else {
@@ -2104,6 +2113,7 @@ impl App {
             (p.width(), p.height()) != (size.width, size.height)
         }) {
             self.preview_frame = tiny_skia::Pixmap::new(size.width, size.height);
+            self.preview_presented = false;
         }
         let (Some(frame), Some(surface), AppState::Capturing(overlay)) = (
             &mut self.preview_frame,
@@ -2113,8 +2123,32 @@ impl App {
             self.needs_redraw = false;
             return;
         };
-        self.editor_ui.header.copied =
-            overlay.clipboard_current(snipping_tool_ul::export::clipboard_sequence());
+        let copied = overlay.clipboard_current(snipping_tool_ul::export::clipboard_sequence());
+        // A pointer move that only extended a mark: repaint and upload just
+        // the area the mark covers. Anything else asked for a full frame.
+        // An expired toast is cleared by the controls, so it needs a full frame.
+        let toast_live = overlay.toast_until.is_none_or(|t| t > Instant::now());
+        if !self.needs_redraw
+            && self.preview_presented
+            && toast_live
+            && copied == self.editor_ui.header.copied
+            && self.editor_ui.leaves_canvas_clear()
+            && surface.uses_glass()
+        {
+            if let Some(area) =
+                self.preview_renderer
+                    .draw_stroke(overlay, frame, &self.editor_view, dpi)
+            {
+                match surface.present_region(frame, area) {
+                    Ok(()) => return,
+                    Err(e) => {
+                        tracing::debug!("Partial present failed, drawing a full frame: {e}");
+                    }
+                }
+            }
+        }
+        self.preview_presented = false;
+        self.editor_ui.header.copied = copied;
         self.editor_ui.draw_base(frame, dpi as f32);
         self.preview_renderer
             .draw(overlay, frame, &self.editor_view, dpi);
@@ -2139,17 +2173,28 @@ impl App {
         if !window.is_visible().unwrap_or(true) {
             window.set_visible(true);
         }
+        self.preview_presented = true;
         self.needs_redraw = false;
+    }
+
+    /// A full frame or a stroke-only frame is waiting to be drawn.
+    fn redraw_pending(&self) -> bool {
+        self.needs_redraw || self.stroke_redraw
     }
 
     fn render(&mut self) {
         if self.picker_active || self.countdown.is_some() || self.capture_at.is_some() {
             self.needs_redraw = false;
+            self.stroke_redraw = false;
             return;
         }
         if self.is_preview {
             self.render_preview();
             return;
+        }
+        // Only the editor draws partial frames.
+        if std::mem::take(&mut self.stroke_redraw) {
+            self.needs_redraw = true;
         }
         if !self.needs_redraw {
             return;
@@ -4095,6 +4140,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
+                let redraw_before = self.needs_redraw;
                 self.editor_pointer = (position.x, position.y);
                 let pos = if self.is_preview {
                     let window = self.overlay_window.as_ref().unwrap();
@@ -4268,9 +4314,34 @@ impl ApplicationHandler<UserEvent> for App {
                     window.set_cursor(cursor);
                 }
 
-                // Always redraw on mouse move for tooltips and cursor feedback
-                // (60fps cap prevents this from being wasteful)
-                self.needs_redraw = true;
+                // In the editor, a move that only extends a mark being drawn
+                // repaints just that mark's area, unless something else
+                // already asked for a full frame.
+                let stroke_only = self.is_preview
+                    && !redraw_before
+                    && !overlay.is_selecting
+                    && overlay.drag_zone.is_none()
+                    && matches!(
+                        overlay.active_tool,
+                        ToolKind::Arrow
+                            | ToolKind::Rectangle
+                            | ToolKind::RoundedRect
+                            | ToolKind::Circle
+                            | ToolKind::Line
+                            | ToolKind::Measurement
+                            | ToolKind::Pencil
+                            | ToolKind::Highlight
+                            | ToolKind::Pixelate
+                    )
+                    && overlay.in_progress().is_some();
+                if stroke_only {
+                    self.needs_redraw = false;
+                    self.stroke_redraw = true;
+                } else {
+                    // Always redraw on mouse move for tooltips and cursor
+                    // feedback (60fps cap prevents this from being wasteful)
+                    self.needs_redraw = true;
+                }
             }
 
             WindowEvent::MouseInput {
@@ -4682,7 +4753,7 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
 
-        if self.needs_redraw {
+        if self.redraw_pending() {
             if let Some(w) = &self.overlay_window {
                 w.request_redraw();
             }
@@ -4741,7 +4812,7 @@ impl ApplicationHandler<UserEvent> for App {
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(capture_time));
             }
-        } else if !self.needs_redraw {
+        } else if !self.redraw_pending() {
             // Wake exactly at toast expiry to clear it — don't re-render before
             if let AppState::Capturing(ref overlay) = self.state {
                 if let Some(until) = overlay.toast_until {
@@ -4766,7 +4837,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         // Frame rate cap: only render if enough time has passed since last frame
-        if self.needs_redraw {
+        if self.redraw_pending() {
             let now = Instant::now();
             let elapsed = now.duration_since(self.last_render);
             if elapsed >= FRAME_INTERVAL {
@@ -4791,7 +4862,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.capture_at,
             toast,
             self.editor_ui.header.flash_until,
-            self.needs_redraw
+            self.redraw_pending()
                 .then_some(self.last_render + FRAME_INTERVAL),
             self.settings_window
                 .as_ref()

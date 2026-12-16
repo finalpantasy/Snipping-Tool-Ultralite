@@ -423,6 +423,14 @@ impl EditorUi {
     pub fn release_frame_cache(&mut self) {
         *self.base_cache.get_mut() = None;
     }
+    /// True when `draw_controls` paints nothing over the canvas well: no menu,
+    /// tooltip, focus ring or upload popover is showing. Only then may a
+    /// stroke frame repaint part of the canvas without redrawing the controls.
+    pub fn leaves_canvas_clear(&self) -> bool {
+        self.header.menu == Menu::None
+            && self.header.hovered.is_none()
+            && !self.header.upload_feedback.visible()
+    }
     pub fn draw_controls(
         &self,
         p: &mut tiny_skia::Pixmap,
