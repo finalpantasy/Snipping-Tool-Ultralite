@@ -137,6 +137,9 @@ struct SnipResult {
 }
 
 enum UserEvent {
+    /// A voice note stopped: copied to the clipboard as a file, or why not.
+    #[cfg(windows)]
+    VoiceNoteFinished(Result<snipping_tool_ul::recording::voice::Note, String>),
     IntegrationReady(Result<String, String>),
     /// The weekly update check finished; Some when a newer release exists.
     UpdateChecked(Option<snipping_tool_ul::update_check::Release>),
@@ -249,6 +252,12 @@ struct App {
     _repeat_hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
     repeat_hotkey_id: Option<u32>,
     registered_repeat_hotkey: Option<String>,
+    _voice_hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
+    voice_hotkey_id: Option<u32>,
+    registered_voice_hotkey: Option<String>,
+    /// The voice note being recorded.
+    #[cfg(windows)]
+    voice: Option<snipping_tool_ul::recording::voice::VoiceRecorder>,
     /// The last snip's area in desktop pixels, for the repeat shortcut.
     last_region: Option<capture::ScreenRect>,
     /// Set by the repeat shortcut and taken by the next capture.
@@ -352,6 +361,11 @@ impl App {
             _repeat_hotkey_manager: None,
             repeat_hotkey_id: None,
             registered_repeat_hotkey: None,
+            _voice_hotkey_manager: None,
+            voice_hotkey_id: None,
+            registered_voice_hotkey: None,
+            #[cfg(windows)]
+            voice: None,
             last_region: None,
             repeat_region: None,
             copy_press: None,
@@ -811,6 +825,7 @@ impl App {
             tray.update_capture_hotkey(self.registered_hotkey.as_deref());
         }
         self.register_repeat_hotkey();
+        self.register_voice_hotkey();
     }
 
     /// Follows the working capture shortcut. A clash with another app only
@@ -850,6 +865,143 @@ impl App {
                 Err(e) => tracing::warn!("Repeat shortcut {binding} unavailable: {e}"),
             }
         }
+    }
+
+    /// Voice note shortcut from Settings (Windows only; empty turns it off).
+    fn register_voice_hotkey(&mut self) {
+        self._voice_hotkey_manager = None;
+        self.voice_hotkey_id = None;
+        self.registered_voice_hotkey = None;
+        let wanted = self.config.recording.voice_hotkey.trim().to_string();
+        let clashes = Some(wanted.as_str()) == self.registered_hotkey.as_deref()
+            || Some(wanted.as_str()) == self.registered_repeat_hotkey.as_deref();
+        if cfg!(windows) && !wanted.is_empty() && !clashes {
+            match snipping_tool_ul::hotkey::register_hotkey(&wanted) {
+                Ok((manager, id)) => {
+                    self._voice_hotkey_manager = Some(manager);
+                    self.voice_hotkey_id = Some(id);
+                    self.registered_voice_hotkey = Some(wanted);
+                }
+                Err(e) => tracing::warn!("Voice note shortcut {wanted} unavailable: {e}"),
+            }
+        }
+        self.sync_voice_indicator();
+    }
+
+    fn is_voice_hotkey(&self, id: u32) -> bool {
+        self.voice_hotkey_id == Some(id)
+    }
+
+    fn voice_recording(&self) -> bool {
+        #[cfg(windows)]
+        return self.voice.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn sync_voice_indicator(&self) {
+        if let Some(tray) = &self.tray {
+            tray.update_voice(
+                self.registered_voice_hotkey.as_deref(),
+                self.voice_recording(),
+            );
+        }
+    }
+
+    /// Starts a voice note, or stops the one recording: the finished file is
+    /// copied to the clipboard as a file, ready to paste into a chat.
+    #[cfg(windows)]
+    fn toggle_voice_note(&mut self) {
+        use snipping_tool_ul::recording::{self, voice};
+        if let Some(recorder) = self.voice.take() {
+            self.sync_voice_indicator();
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let result = recorder.stop().and_then(|note| {
+                    let ticket = snipping_tool_ul::clipboard_queue::reserve();
+                    snipping_tool_ul::clipboard_queue::run(ticket, || {
+                        snipping_tool_ul::clipboard_image::write_files(&[note.path.as_path()])
+                            .map(|_| ())
+                    })?;
+                    Ok(note)
+                });
+                let _ = proxy.send_event(UserEvent::VoiceNoteFinished(result));
+            });
+            return;
+        }
+        let sources = voice::Sources {
+            microphone: self.config.recording.microphone,
+            pc_sound: self.config.recording.pc_sound,
+        };
+        let started = recording::recordings_dir()
+            .and_then(|dir| {
+                std::fs::create_dir_all(&dir).map_err(|e| {
+                    trf(
+                        "Cannot create {path}: {e}",
+                        &[("path", &dir.display()), ("e", &e)],
+                    )
+                })?;
+                Ok(recording::new_voice_note_path(&dir))
+            })
+            .and_then(|path| voice::VoiceRecorder::start(sources, path));
+        match started {
+            Ok(recorder) => {
+                self.voice = Some(recorder);
+                self.sync_voice_indicator();
+                let stop_hint = match &self.registered_voice_hotkey {
+                    Some(binding) => trf(
+                        "Press {hotkey} again to stop and copy it.",
+                        &[("hotkey", binding)],
+                    ),
+                    None => tr("Choose Stop voice note in the tray menu to stop and copy it.")
+                        .to_string(),
+                };
+                let _ = Notification::new()
+                    .summary(tr("Recording a voice note"))
+                    .body(&stop_hint)
+                    .timeout(4000)
+                    .show();
+            }
+            Err(e) => {
+                let _ = Notification::new()
+                    .summary(tr("Voice note not started"))
+                    .body(&e)
+                    .timeout(6000)
+                    .show();
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn toggle_voice_note(&mut self) {}
+
+    #[cfg(windows)]
+    fn voice_note_finished(
+        &mut self,
+        result: Result<snipping_tool_ul::recording::voice::Note, String>,
+    ) {
+        use snipping_tool_ul::recording::mix::{format_duration, format_size};
+        let (summary, body) = match result {
+            Ok(note) => {
+                let mut body = trf(
+                    "{duration}, {size}. Paste it into a chat, an email or a folder.",
+                    &[
+                        ("duration", &format_duration(note.seconds.round() as u64)),
+                        ("size", &format_size(note.bytes)),
+                    ],
+                );
+                if let Some(warning) = note.warning {
+                    body = format!("{body}\n{warning}");
+                }
+                (tr("Voice note copied").to_string(), body)
+            }
+            Err(e) => (tr("Voice note not saved").to_string(), e),
+        };
+        let _ = Notification::new()
+            .summary(&summary)
+            .body(&body)
+            .timeout(5000)
+            .show();
     }
 
     /// Snip the previous area again: same pixels on screen, no picker. With
@@ -2147,6 +2299,8 @@ impl App {
                 if event.id == tray.capture_id {
                     tracing::info!("Capture menu item clicked");
                     self.trigger_capture(event_loop);
+                } else if tray.voice_id.as_ref() == Some(&event.id) {
+                    self.toggle_voice_note();
                 } else if event.id == tray.repeat_id {
                     // The tray menu was just on screen; let it disappear first.
                     self.trigger_repeat_capture(event_loop, true);
@@ -2779,6 +2933,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Tray(event) => self.pending_tray.push(event),
             UserEvent::Hotkey(event) => {
                 if event.state == global_hotkey::HotKeyState::Pressed
+                    && self.is_voice_hotkey(event.id)
+                {
+                    self.toggle_voice_note();
+                } else if event.state == global_hotkey::HotKeyState::Pressed
                     && self.is_countdown_escape(event.id)
                 {
                     self.cancel_countdown(event_loop);
@@ -2817,6 +2975,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::ShowHome => self.show_home(event_loop),
+            #[cfg(windows)]
+            UserEvent::VoiceNoteFinished(result) => self.voice_note_finished(result),
             UserEvent::Status {
                 revision,
                 message,
@@ -4922,7 +5082,10 @@ impl ApplicationHandler<UserEvent> for App {
 
         // Drain ALL pending hotkey events, not just one per wakeup
         while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-            if event.state == global_hotkey::HotKeyState::Pressed
+            if event.state == global_hotkey::HotKeyState::Pressed && self.is_voice_hotkey(event.id)
+            {
+                self.toggle_voice_note();
+            } else if event.state == global_hotkey::HotKeyState::Pressed
                 && self.is_countdown_escape(event.id)
             {
                 self.cancel_countdown(event_loop);

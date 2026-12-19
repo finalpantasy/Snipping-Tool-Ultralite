@@ -1,6 +1,6 @@
 # Screen recording plan (0.4.0)
 
-Approved 2026-12-16 as the release after 0.3.32. Windows first. macOS later through ScreenCaptureKit and AVFoundation. Linux later through the system's GStreamer, or not at all; no bundled encoder.
+Approved 2026-12-16 as the release after 0.3.32. **Status:** voice notes (stage 1) are built on branch feat/voice-notes-20261216: hotkey and tray start/stop, microphone and PC-sound switches in Settings > Windows, file copied to the clipboard, notification. Not yet: the floating recording bar with level meters, preview/trim, History entries, cleanup of old notes, and all video. Windows first. macOS later through ScreenCaptureKit and AVFoundation. Linux later through the system's GStreamer, or not at all; no bundled encoder.
 
 ## What the user gets
 
@@ -12,7 +12,7 @@ The goal is quick clips and voice notes you paste straight into a chat, an email
 | --- | --- | --- |
 | **Video with sound** | MP4 (H.264 + AAC) | **Record** in home and tray, hotkey <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> |
 | **Video only** | MP4 with no audio track | Same, with both sound switches off |
-| **Voice note** | M4A (AAC, mono, 64 kbps: about 0.5 MB a minute) | **Voice note** in home and tray, hotkey <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> |
+| **Voice note** | M4A (AAC, mono, 96 kbps: about 0.7 MB a minute; 96 kbps is the lowest rate Windows' AAC encoder accepts) | **Voice note** in home and tray, hotkey <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> |
 
 Both hotkeys can be changed or turned off in Settings. The defaults avoid <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>, which browsers use for a hard reload.
 

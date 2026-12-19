@@ -4,7 +4,7 @@
 
 # src/hotkey.rs:71
 "A hotkey can have only one non-modifier key" = ""
-# src/main.rs:1628
+# src/main.rs:1780
 "A newer clipboard request was kept." = ""
 # src/main.rs:60
 "A newer clipboard request was kept. Use Copy to copy this image." = ""
@@ -14,7 +14,7 @@
 "Add Ctrl, Alt, Shift or Win: a bare key would block normal typing" = ""
 # src/upload_feedback.rs:60
 "An upload is already running" = ""
-# src/settings_ui.rs:806
+# src/settings_ui.rs:830
 "Annotation" = ""
 # src/upload.rs:57
 "Anyone with the link can view it." = ""
@@ -22,11 +22,11 @@
 "App" = ""
 # src/windows_integration.rs:53
 "Applying..." = ""
-# src/config.rs:248
+# src/config.rs:252
 "Arrow" = ""
 # src/overlay/toolbar.rs:44
 "Arrow (A)" = ""
-# src/main.rs:1576
+# src/main.rs:1728
 "Auto-save failed: {e}" = ""
 # src/export.rs:735
 "Auto-save filename collision limit reached; existing captures were preserved." = ""
@@ -34,7 +34,7 @@
 "Auto-save screenshots" = ""
 # src/autostart.rs:105
 "Auto-start is not supported on this platform" = ""
-# src/settings_ui.rs:485
+# src/settings_ui.rs:488
 "Automatic" = ""
 # src/editing.rs:20
 "Blocks" = ""
@@ -44,41 +44,43 @@
 "Box" = ""
 # src/launcher.rs:665
 "Cancel" = ""
+# src/main.rs:939
+"Cannot create {path}: {e}" = ""
 # src/state.rs:428
 "Canvas is too large. Move or resize annotations closer to the image." = ""
 # src/launcher.rs:705
 "Capture" = ""
-# src/tray.rs:47
+# src/tray.rs:52
 "Capture Window" = ""
-# src/main.rs:2759
+# src/main.rs:2913
 "Capture changed. Click Save again for the current image." = ""
 # src/ui.rs:169
 "Capture controls have no Win32 window handle" = ""
-# src/main.rs:2916
+# src/main.rs:3076
 "Capture failed: {error}" = ""
 # src/launcher.rs:763
 "Capture history" = ""
 # src/history_ui.rs:377
 "Capture history is off" = ""
-# src/settings_ui.rs:822
+# src/settings_ui.rs:846
 "Capture hotkey" = ""
-# src/main.rs:802
+# src/main.rs:816
 "Capture hotkey is unavailable. Use New, or choose another shortcut in Settings." = ""
-# src/tray.rs:194
+# src/tray.rs:239
 "Capture hotkey unavailable. Use New or Settings." = ""
-# src/tray.rs:50
+# src/tray.rs:55
 "Capture in 10s" = ""
-# src/tray.rs:48
+# src/tray.rs:53
 "Capture in 3s" = ""
-# src/tray.rs:49
+# src/tray.rs:54
 "Capture in 5s" = ""
 # src/launcher.rs:914
 "Capture preferences, sharing, and settings" = ""
-# src/tray.rs:45
+# src/tray.rs:50
 "Capture screenshot" = ""
-# src/tray.rs:191
+# src/tray.rs:236
 "Capture screenshot (hotkey unavailable)" = ""
-# src/main.rs:1026
+# src/main.rs:1178
 "Capture stopped unexpectedly. Try again." = ""
 # src/history_ui.rs:417
 "Captures could not be displayed" = ""
@@ -86,21 +88,23 @@
 "Catbox did not return a valid image link. Try again later." = ""
 # src/upload.rs:399
 "Catbox request failed: {e}" = ""
-# src/settings_ui.rs:843
+# src/settings_ui.rs:867
 "Change" = ""
-# src/settings_ui.rs:903
+# src/settings_ui.rs:927
 "Check for updates weekly" = ""
+# src/main.rs:956
+"Choose Stop voice note in the tray menu to stop and copy it." = ""
 # src/launcher.rs:911
 "Choose rectangle, window, or full screen" = ""
 # src/editor_ui.rs:833
 "Choose the annotation color" = ""
-# src/config.rs:250
+# src/config.rs:254
 "Circle" = ""
 # src/overlay/toolbar.rs:54
 "Circle (C)" = ""
 # src/history_ui.rs:524
 "Clear All" = ""
-# src/settings_ui.rs:927
+# src/settings_ui.rs:977
 "Click a tool, then press a letter. Esc cancels." = ""
 # src/editor_ui.rs:481
 "Click image to pick a color" = ""
@@ -118,7 +122,7 @@
 "Copied as shown. Drag this button into an app to drop a file" = ""
 # src/history_ui.rs:322
 "Copied to clipboard" = ""
-# src/main.rs:1271
+# src/main.rs:1423
 "Copied, but another app changed the clipboard. Click Copy to copy again." = ""
 # src/launcher.rs:982
 "Copies immediately · Opens preview" = ""
@@ -128,19 +132,19 @@
 "Copy" = ""
 # src/overlay/toolbar.rs:149
 "Copy (Ctrl+C)" = ""
-# src/main.rs:1647
+# src/main.rs:1799
 "Copy failed" = ""
-# src/main.rs:1275
+# src/main.rs:1427
 "Copy failed. Click Copy to retry." = ""
-# src/main.rs:2856
+# src/main.rs:3016
 "Copy failed: {error}. Use Copy in the preview to retry." = ""
-# src/main.rs:1631
+# src/main.rs:1783
 "Copy failed: {e}. Click Copy to retry." = ""
 # src/upload_feedback.rs:51
 "Copy link" = ""
-# src/main.rs:1613
+# src/main.rs:1765
 "Copy stopped unexpectedly. Image kept; retry Copy." = ""
-# src/main.rs:1871
+# src/main.rs:2023
 "Copying existing link..." = ""
 # src/upload_feedback.rs:61
 "Copying the saved link" = ""
@@ -148,23 +152,23 @@
 "Copying…" = ""
 # src/history_ui.rs:291
 "Could not copy this capture: {error}" = ""
-# src/main.rs:2110
+# src/main.rs:2262
 "Could not create the pin. Your image is still here; try again." = ""
 # src/autostart.rs:229
 "Could not determine config directory" = ""
-# src/main.rs:2771
+# src/main.rs:2925
 "Could not finish: {e}" = ""
 # src/drag_out.rs:73
 "Could not prepare the drag: {e}" = ""
 # src/state.rs:430
 "Could not prepare the image. Your image is still here; try again." = ""
-# src/settings_ui.rs:754
+# src/settings_ui.rs:778
 "Could not save settings. Check folder access and retry." = ""
-# src/main.rs:1750
+# src/main.rs:1902
 "Could not save to {path}: {e}" = ""
-# src/main.rs:778
+# src/main.rs:792
 "Could not use {requested}. Capture shortcut remains {active}." = ""
-# src/main.rs:784
+# src/main.rs:798
 "Could not use {requested}. Using {active} for this session; saving the retained shortcut failed: {e}" = ""
 # src/drag_out.rs:90
 "Could not write the drag file: {e}" = ""
@@ -172,7 +176,7 @@
 "Create a public image link?" = ""
 # src/upload_feedback.rs:74
 "Creating a public image link…" = ""
-# src/main.rs:2667
+# src/main.rs:2821
 "Ctrl+Z undoes it." = ""
 # src/launcher.rs:863
 "Currently off" = ""
@@ -180,9 +184,9 @@
 "Currently on" = ""
 # src/editor_ui.rs:808
 "Custom color..." = ""
-# src/settings_ui.rs:878
+# src/settings_ui.rs:902
 "Dark" = ""
-# src/settings_ui.rs:807
+# src/settings_ui.rs:831
 "Default color" = ""
 # src/launcher.rs:941
 "Default uploads need no setup. Clear this field to use Catbox." = ""
@@ -196,7 +200,7 @@
 "Drag a box over words" = ""
 # src/editor_ui.rs:486
 "Drag a box to spotlight" = ""
-# src/main.rs:1661
+# src/main.rs:1813
 "Drag failed" = ""
 # src/drag_out.rs:123
 "Drag failed: {e}" = ""
@@ -212,9 +216,9 @@
 "Empty hotkey binding" = ""
 # src/history_ui.rs:378
 "Enable Keep capture history in Options > Settings > General." = ""
-# src/settings_ui.rs:439
+# src/settings_ui.rs:442
 "Esc or close discards changes" = ""
-# src/main.rs:5143
+# src/main.rs:5306
 "Event loop error: {e}" = ""
 # src/upload_feedback.rs:97
 "Existing link copied" = ""
@@ -222,7 +226,7 @@
 "Expected a PNG image" = ""
 # src/editor_ui.rs:46
 "Extract text" = ""
-# src/config.rs:259
+# src/config.rs:263
 "Eyedropper" = ""
 # src/overlay/toolbar.rs:99
 "Eyedropper (I)" = ""
@@ -248,7 +252,7 @@
 "Failed to save image: {e}" = ""
 # src/ocr.rs:209
 "Failed to start OCR: {e}" = ""
-# src/main.rs:5105
+# src/main.rs:5268
 "Failed to start: {e}" = ""
 # src/export.rs:688
 "Failed to write auto-save: {e}" = ""
@@ -262,19 +266,19 @@
 "General" = ""
 # src/overlay/toolbar.rs:119
 "Green #00c000 (right-click: pick)" = ""
-# src/main.rs:2657
+# src/main.rs:2811
 "Hid 1 private detail." = ""
-# src/main.rs:2659
+# src/main.rs:2813
 "Hid {count} private details." = ""
 # src/editor_ui.rs:800
 "Hide private info" = ""
-# src/main.rs:2670
+# src/main.rs:2824
 "Hide private info failed: {e}" = ""
-# src/config.rs:254
+# src/config.rs:258
 "Highlight" = ""
 # src/overlay/toolbar.rs:74
 "Highlight (H)" = ""
-# src/tray.rs:51
+# src/tray.rs:57
 "History" = ""
 # src/editor_ui.rs:750
 "Image actions" = ""
@@ -292,11 +296,11 @@
 "Imgur did not accept the image." = ""
 # src/upload.rs:589
 "Imgur did not return a valid image link." = ""
-# src/main.rs:3332
+# src/main.rs:3492
 "Install UL for your account and remove Microsoft's Snipping Tool for this account? UL will be named Snipping Tool in Start. Microsoft can be restored from the Store. Win+Shift+S is not remapped; use your configured capture hotkey." = ""
-# src/main.rs:2771
+# src/main.rs:2925
 "Installed. Search Start for Snipping Tool. Restart UL to use the installed copy." = ""
-# src/main.rs:3337
+# src/main.rs:3497
 "Installing and updating Start..." = ""
 # src/windows_integration.rs:62
 "Installs UL for this account, then removes Microsoft's Snipping Tool for this account." = ""
@@ -308,25 +312,25 @@
 "Invalid image dimensions or RGBA buffer length" = ""
 # src/export.rs:525
 "JPEG Image" = ""
-# src/settings_ui.rs:885
-"Keep capture history" = ""
 # src/settings_ui.rs:909
+"Keep capture history" = ""
+# src/settings_ui.rs:933
 "Keep editor on top after a snip" = ""
-# src/settings_ui.rs:891
+# src/settings_ui.rs:915
 "Keep in tray" = ""
 # src/history_ui.rs:373
 "Keeps the last 20 images locally on this PC." = ""
 # src/history_ui.rs:379
 "Keeps the last 20 images locally. Auto-save is a separate option." = ""
-# src/settings_ui.rs:914
+# src/settings_ui.rs:938
 "Language" = ""
-# src/settings_ui.rs:878
+# src/settings_ui.rs:902
 "Light" = ""
-# src/config.rs:252
+# src/config.rs:256
 "Line" = ""
 # src/overlay/toolbar.rs:64
 "Line (L)" = ""
-# src/settings_ui.rs:810
+# src/settings_ui.rs:834
 "Line thickness" = ""
 # src/upload_feedback.rs:50
 "Link copied" = ""
@@ -342,7 +346,7 @@
 "Litterbox · 3 days" = ""
 # src/history_ui.rs:411
 "Loading captures..." = ""
-# src/main.rs:2054
+# src/main.rs:2206
 "Looking for private info..." = ""
 # src/windows_integration.rs:46
 "Make UL the Snipping Tool result in Start search." = ""
@@ -352,10 +356,12 @@
 "Make the annotation smaller" = ""
 # src/editor_ui.rs:45
 "Measure" = ""
-# src/config.rs:260
+# src/config.rs:264
 "Measurement" = ""
 # src/overlay/toolbar.rs:104
 "Measurement (M)" = ""
+# src/settings_ui.rs:952
+"Microphone" = ""
 # src/editor_ui.rs:750
 "More annotations" = ""
 # src/editor_ui.rs:834
@@ -368,19 +374,23 @@
 "No account · Original PNG" = ""
 # src/launcher.rs:743
 "No delay" = ""
-# src/main.rs:2632
+# src/main.rs:2786
 "No emails, long numbers or keys found" = ""
 # src/hotkey.rs:112
 "No key code found in hotkey binding" = ""
+# src/recording/wasapi.rs:29
+"No microphone found" = ""
 # src/history_ui.rs:371
 "No saved captures" = ""
-# src/main.rs:1131
+# src/main.rs:1283
 "No screen was captured." = ""
-# src/settings_ui.rs:867
+# src/settings_ui.rs:891
 "No setup · Options > Image host" = ""
+# src/recording/wasapi.rs:31
+"No speakers or headphones found for PC sound" = ""
 # src/ocr.rs:244
 "No text found in the selected region" = ""
-# src/main.rs:2630
+# src/main.rs:2784
 "No text recognized in this snip" = ""
 # src/update_check.rs:102
 "Not a Snipping Tool UL release page" = ""
@@ -390,23 +400,23 @@
 "Number steps" = ""
 # src/overlay/toolbar.rs:134
 "OCR (Extract Text)" = ""
-# src/main.rs:1980
+# src/main.rs:2132
 "OCR cancelled during shutdown" = ""
-# src/main.rs:1995
+# src/main.rs:2147
 "OCR clipboard copy failed: {e}. Image kept; retry OCR." = ""
-# src/main.rs:1987
+# src/main.rs:2139
 "OCR copied {count} characters" = ""
-# src/main.rs:2006
+# src/main.rs:2158
 "OCR failed: {e}. Image kept; retry OCR." = ""
-# src/main.rs:1991
+# src/main.rs:2143
 "OCR finished; newer clipboard content kept" = ""
 # src/ocr.rs:252
 "OCR is only available on Windows 10+" = ""
 # src/ocr.rs:239
 "OCR output exceeded its size limit" = ""
-# src/main.rs:1966
+# src/main.rs:2118
 "OCR stopped unexpectedly. Image kept; retry OCR." = ""
-# src/main.rs:2066
+# src/main.rs:2218
 "OCR stopped unexpectedly. Try again." = ""
 # src/ocr.rs:227
 "OCR stopped unexpectedly; try again" = ""
@@ -426,9 +436,11 @@
 "Optional Imgur connection" = ""
 # src/launcher.rs:292
 "Options" = ""
+# src/settings_ui.rs:955
+"PC sound" = ""
 # src/export.rs:524
 "PNG Image" = ""
-# src/config.rs:253
+# src/config.rs:257
 "Pencil" = ""
 # src/overlay/toolbar.rs:69
 "Pencil (P)" = ""
@@ -440,13 +452,13 @@
 "Pin image copied to clipboard" = ""
 # src/editor_ui.rs:47
 "Pin on screen" = ""
-# src/config.rs:257
+# src/config.rs:261
 "Pixelate" = ""
 # src/overlay/toolbar.rs:89
 "Pixelate (B)" = ""
 # src/upload_feedback.rs:65
 "Please wait before uploading" = ""
-# src/main.rs:1827
+# src/main.rs:1979
 "Please wait {seconds}s before another upload." = ""
 # src/history_ui.rs:412
 "Preparing local thumbnails." = ""
@@ -454,11 +466,13 @@
 "Preparing your image" = ""
 # src/upload_feedback.rs:47
 "Preparing…" = ""
-# src/main.rs:2664
+# src/main.rs:2818
 "Press Ctrl+C to copy the hidden version." = ""
-# src/settings_ui.rs:817
+# src/settings_ui.rs:841
 "Press keys..." = ""
-# src/main.rs:2898
+# src/main.rs:952
+"Press {hotkey} again to stop and copy it." = ""
+# src/main.rs:3058
 "Preview failed: {error}" = ""
 # src/ocr.rs:195
 "Previous OCR is still finishing; try again shortly" = ""
@@ -476,17 +490,21 @@
 "Public upload; may appear on the host's website." = ""
 # src/overlay/toolbar.rs:129
 "Purple #a000ff (right-click: pick)" = ""
-# src/tray.rs:60
+# src/tray.rs:66
 "Quit" = ""
 # src/launcher.rs:765
 "Quit Snipping Tool UL" = ""
-# src/settings_ui.rs:891
+# src/settings_ui.rs:915
 "Quit completely" = ""
 # src/upload_feedback.rs:86
 "Ready to paste into your chat." = ""
 # src/history_ui.rs:494
 "Recent captures" = ""
-# src/config.rs:249
+# src/tray.rs:214
+"Record voice note" = ""
+# src/main.rs:960
+"Recording a voice note" = ""
+# src/config.rs:253
 "Rectangle" = ""
 # src/overlay/toolbar.rs:49
 "Rectangle (R)" = ""
@@ -504,7 +522,7 @@
 "Retry" = ""
 # src/upload_feedback.rs:76
 "Reusing the existing upload. No duplicate upload." = ""
-# src/config.rs:251
+# src/config.rs:255
 "Rounded Rect" = ""
 # src/overlay/toolbar.rs:59
 "Rounded Rect (O)" = ""
@@ -512,7 +530,7 @@
 "Rounded box" = ""
 # src/launcher.rs:283
 "Save" = ""
-# src/settings_ui.rs:437
+# src/settings_ui.rs:440
 "Save & Close" = ""
 # src/overlay/toolbar.rs:154
 "Save (Ctrl+S)" = ""
@@ -520,17 +538,17 @@
 "Save connection" = ""
 # src/export.rs:644
 "Save destination must name a file" = ""
-# src/main.rs:1774
+# src/main.rs:1926
 "Save failed" = ""
-# src/main.rs:1758
+# src/main.rs:1910
 "Save failed: {e}. Image kept; click Save to retry." = ""
-# src/settings_ui.rs:839
+# src/settings_ui.rs:863
 "Save folder" = ""
 # src/launcher.rs:921
 "Save image with annotations (Ctrl+S)" = ""
 # src/upload_feedback.rs:84
 "Saved link reused. Ready to paste into your chat." = ""
-# src/main.rs:1742
+# src/main.rs:1894
 "Saved to {path}" = ""
 # src/editor_ui.rs:688
 "Scroll to zoom · Hold Space and click-drag to pan" = ""
@@ -540,20 +558,22 @@
 "Select" = ""
 # src/editor_ui.rs:484
 "Select an annotation · Drag to move · Corners resize" = ""
-# src/config.rs:247
+# src/config.rs:251
 "Select annotations" = ""
 # src/overlay/toolbar.rs:39
 "Select annotations (V)" = ""
-# src/settings_ui.rs:180
+# src/settings_ui.rs:183
 "Settings" = ""
 # src/launcher.rs:764
 "Settings & appearance" = ""
-# src/main.rs:650
+# src/main.rs:664
 "Settings could not be saved: {e}" = ""
-# src/settings_ui.rs:769
+# src/settings_ui.rs:793
 "Settings saved; startup change failed. Please retry." = ""
 # src/launcher.rs:706
 "Sharing" = ""
+# src/settings_ui.rs:959
+"Shortcut" = ""
 # src/launcher.rs:977
 "Shortcut  {hotkey}" = ""
 # src/launcher.rs:973
@@ -562,65 +582,69 @@
 "Shortcuts" = ""
 # src/editing.rs:18
 "Size" = ""
-# src/tray.rs:46
+# src/tray.rs:51
 "Snip same area again" = ""
-# src/main.rs:1332
+# src/main.rs:1484
 "Snipping Tool UL Settings" = ""
 # src/main.rs:77
 "Snipping Tool UL could not capture the screen" = ""
-# src/main.rs:1447
+# src/main.rs:1599
 "Snipping Tool UL — History" = ""
-# src/config.rs:484
+# src/config.rs:519
 "Some settings were invalid and were reset: {keys}" = ""
-# src/config.rs:255
+# src/config.rs:259
 "Spotlight" = ""
 # src/overlay/toolbar.rs:79
 "Spotlight (F)" = ""
 # src/launcher.rs:910
 "Start a new capture" = ""
-# src/tray.rs:53
+# src/tray.rs:59
 "Start on login" = ""
-# src/settings_ui.rs:888
+# src/settings_ui.rs:912
 "Start with Windows" = ""
-# src/config.rs:258
+# src/config.rs:262
 "Step Marker" = ""
 # src/overlay/toolbar.rs:94
 "Step Marker (N)" = ""
+# src/tray.rs:212
+"Stop voice note" = ""
 # src/history_ui.rs:418
 "Stored history images could not be decoded." = ""
 # src/about.rs:140
 "Support on Ko-fi" = ""
 # src/launcher.rs:801
 "Temporary · Deletes automatically" = ""
-# src/config.rs:256
+# src/config.rs:260
 "Text" = ""
 # src/overlay/toolbar.rs:84
 "Text (T)" = ""
-# src/main.rs:2029
+# src/main.rs:2181
 "Text recognition is still running. Try again in a moment." = ""
-# src/main.rs:1720
+# src/main.rs:1872
 "The capture was closed before a file was chosen. Nothing was saved." = ""
 # src/upload_feedback.rs:77
 "The image is still here. Try again shortly." = ""
 # src/upload_feedback.rs:41
 "The link could not be copied." = ""
-# src/main.rs:1897
+# src/main.rs:2049
 "The request stopped unexpectedly." = ""
-# src/settings_ui.rs:879
+# src/settings_ui.rs:903
 "Theme" = ""
-# src/main.rs:1932
+# src/main.rs:2084
 "There is no image to upload." = ""
 # src/about.rs:130
 "Third-party notices are included with the app." = ""
 # src/editor_ui.rs:556
 "Tools" = ""
+# src/recording/voice.rs:68
+"Turn on the microphone or PC sound to record a voice note" = ""
 # src/editor_ui.rs:825
 "Type a size; press Enter to apply" = ""
 # src/about.rs:116
 "Ultralight in performance, not features." = ""
 # src/export.rs:663
 "Unable to reserve a temporary save file; existing files were preserved" = ""
-# src/main.rs:442
+# src/main.rs:456
 "Unavailable" = ""
 # src/editor_ui.rs:553
 "Undo" = ""
@@ -636,7 +660,7 @@
 "Upload" = ""
 # src/overlay/toolbar.rs:139
 "Upload (Imgur)" = ""
-# src/main.rs:1935
+# src/main.rs:2087
 "Upload failed" = ""
 # src/upload_feedback.rs:106
 "Upload failed: {error}. Image kept; click Retry." = ""
@@ -646,35 +670,49 @@
 "Upload publicly" = ""
 # src/launcher.rs:913
 "Upload publicly and copy a share link" = ""
-# src/main.rs:1899
+# src/main.rs:2051
 "Upload stopped unexpectedly. Image kept; click Retry." = ""
 # src/upload_feedback.rs:102
 "Uploaded: {url} {reason} Click Copy link to retry." = ""
 # src/upload_feedback.rs:63
 "Uploaded; link not copied" = ""
-# src/main.rs:1873
+# src/main.rs:2025
 "Uploading to {host}..." = ""
 # src/upload_feedback.rs:59
 "Uploading your image" = ""
 # src/upload_feedback.rs:48
 "Uploading…" = ""
-# src/settings_ui.rs:866
+# src/settings_ui.rs:890
 "Uploads" = ""
 # src/history_ui.rs:419
 "Use Clear All to remove them." = ""
-# src/main.rs:3331
+# src/main.rs:3491
 "Use Snipping Tool UL in Start search?" = ""
 # src/windows_integration.rs:55
 "Use as my Snipping Tool" = ""
 # src/about.rs:111
 "Version {version}" = ""
+# src/recording/mod.rs:19
+"Videos folder unavailable" = ""
+# src/recording/mod.rs:25
+"Voice note" = ""
+# src/main.rs:996
+"Voice note copied" = ""
+# src/main.rs:998
+"Voice note not saved" = ""
+# src/main.rs:967
+"Voice note not started" = ""
+# src/recording/voice.rs:236
+"Voice note too short" = ""
+# src/settings_ui.rs:951
+"Voice notes" = ""
 # src/launcher.rs:912
 "Wait before starting a capture" = ""
 # src/upload_feedback.rs:75
 "Wait for it to finish before uploading this image." = ""
 # src/export.rs:526
 "WebP Image" = ""
-# src/settings_ui.rs:895
+# src/settings_ui.rs:919
 "When closed" = ""
 # src/editing.rs:17
 "Width" = ""
@@ -728,11 +766,13 @@
 "sample a color from the image" = ""
 # src/editor_ui.rs:56
 "select or move an annotation" = ""
+# src/main.rs:986
+"{duration}, {size}. Paste it into a chat, an email or a folder." = ""
 # src/upload.rs:161
 "{host} did not return a valid image link." = ""
 # src/upload.rs:196
 "{host} request failed: {e}" = ""
-# src/main.rs:788
+# src/main.rs:802
 "{requested} is in use by another app. Using {active} for now; {requested} will be tried again next start." = ""
 # src/launcher.rs:303
 "{seconds} s" = ""

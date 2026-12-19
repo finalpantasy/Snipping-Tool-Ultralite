@@ -26,6 +26,10 @@ fn d_capture() -> String {
     "Ctrl+Shift+S".into()
 }
 
+fn d_voice_hotkey() -> String {
+    "Ctrl+Shift+Alt+V".into()
+}
+
 macro_rules! key_default {
     ($fn_name:ident, $key:expr) => {
         fn $fn_name() -> String {
@@ -364,6 +368,27 @@ impl ShortcutsConfig {
     }
 }
 
+/// Voice notes (Windows). An empty shortcut turns the shortcut off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingConfig {
+    #[serde(default = "d_voice_hotkey")]
+    pub voice_hotkey: String,
+    #[serde(default = "default_true")]
+    pub microphone: bool,
+    #[serde(default)]
+    pub pc_sound: bool,
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            voice_hotkey: d_voice_hotkey(),
+            microphone: true,
+            pc_sound: false,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
@@ -376,6 +401,8 @@ pub struct Config {
     pub shortcuts: ShortcutsConfig,
     #[serde(default)]
     pub toolbar: ToolbarConfig,
+    #[serde(default)]
+    pub recording: RecordingConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,7 +459,14 @@ impl Config {
         }
         let mut table: toml::Table = contents.parse().ok()?;
         let mut dropped = Vec::new();
-        let names = ["workflow", "general", "hotkey", "shortcuts", "toolbar"];
+        let names = [
+            "workflow",
+            "general",
+            "hotkey",
+            "shortcuts",
+            "toolbar",
+            "recording",
+        ];
         for name in names {
             match table.get_mut(name) {
                 Some(toml::Value::Table(section)) => match name {
@@ -440,6 +474,7 @@ impl Config {
                     "general" => clean::<GeneralConfig>(name, section, &mut dropped),
                     "hotkey" => clean::<HotkeyConfig>(name, section, &mut dropped),
                     "shortcuts" => clean::<ShortcutsConfig>(name, section, &mut dropped),
+                    "recording" => clean::<RecordingConfig>(name, section, &mut dropped),
                     _ => clean::<ToolbarConfig>(name, section, &mut dropped),
                 },
                 Some(_) => {

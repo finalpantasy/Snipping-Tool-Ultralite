@@ -1,0 +1,37 @@
+//! Voice notes now; screen video is planned (docs/RECORDING-PLAN.md).
+pub mod mix;
+
+#[cfg(windows)]
+pub mod m4a;
+#[cfg(windows)]
+pub mod voice;
+#[cfg(windows)]
+pub mod wasapi;
+
+use std::path::PathBuf;
+
+/// Recordings stay in Videos so a pasted file keeps working after the
+/// clipboard moves on.
+pub fn recordings_dir() -> Result<PathBuf, String> {
+    dirs::video_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Videos")))
+        .map(|videos| videos.join("Snipping Tool UL"))
+        .ok_or_else(|| crate::i18n::tr("Videos folder unavailable").to_string())
+}
+
+/// A new, not yet existing path for a voice note in `dir`.
+pub fn new_voice_note_path(dir: &std::path::Path) -> PathBuf {
+    let base = mix::file_name(
+        crate::i18n::tr("Voice note"),
+        "m4a",
+        chrono::Local::now().naive_local(),
+    );
+    let mut path = dir.join(&base);
+    let stem = base.trim_end_matches(".m4a").to_string();
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}).m4a"));
+        n += 1;
+    }
+    path
+}

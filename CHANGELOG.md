@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Voice notes (Windows, preview).** Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> or choose **Record voice note** in the tray menu, talk, then press it again. The note is saved as an M4A in `Videos\Snipping Tool UL` and copied to the clipboard as a file, so pasting into Slack, Teams, Discord, an email or a folder attaches it. **Settings > Windows > Voice notes** chooses the microphone, PC sound (what the computer is playing) or both, and turns the shortcut off.
 - `scripts\Install-CurrentUser.ps1` and `scripts\Register-StartMenu.ps1` work again when run by hand with Windows PowerShell 5.1 (`powershell -File`). They found the app next to them only when the path was passed in. The in-app **Use as my Snipping Tool** button was not affected.
 
 ## 0.3.32 preview

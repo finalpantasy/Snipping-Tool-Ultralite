@@ -33,6 +33,7 @@ pub mod pin;
 pub mod png_encode;
 pub mod preview;
 pub mod preview_render;
+pub mod recording;
 pub mod redact;
 #[cfg(target_os = "windows")]
 pub mod region_picker;

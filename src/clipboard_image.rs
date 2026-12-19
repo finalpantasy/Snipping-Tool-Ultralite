@@ -63,8 +63,26 @@ pub fn write_dibv5(dst: &mut [u8], pixels: &[u8], width: u32, height: u32) {
     }
 }
 
+/// CF_HDROP contents: a DROPFILES header (20 bytes, wide paths) followed by
+/// each path in UTF-16 with a NUL, and one more NUL to end the list.
+pub fn hdrop_bytes(paths: &[&std::path::Path]) -> Vec<u8> {
+    const HEADER: u32 = 20;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&HEADER.to_le_bytes()); // pFiles: offset of the list
+    bytes.extend_from_slice(&[0; 8]); // pt
+    bytes.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for path in paths {
+        for unit in path.as_os_str().to_string_lossy().encode_utf16().chain([0]) {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
+}
+
 #[cfg(windows)]
-pub use win::{prepare, publish, write, write_with_png, Payload};
+pub use win::{prepare, publish, write, write_files, write_with_png, Payload};
 
 #[cfg(windows)]
 mod win {
@@ -239,6 +257,26 @@ mod win {
         unsafe { EmptyClipboard() }.map_err(|e| format!("Failed to empty the clipboard: {e}"))?;
         payload.png.publish(png_format)?;
         payload.dib.publish(CF_DIBV5)?;
+        Ok(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() })
+    }
+
+    /// Put files on the clipboard the way File Explorer's Copy does, so
+    /// pasting into a chat, an email or a folder attaches or copies them.
+    pub fn write_files(paths: &[&std::path::Path]) -> Result<u32, String> {
+        const CF_HDROP: u32 = 15;
+        const DROPEFFECT_COPY: u32 = 1;
+        let effect_format = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+        if effect_format == 0 {
+            return Err("Cannot register the drop effect clipboard format".into());
+        }
+        let list = super::hdrop_bytes(paths);
+        let files = GlobalBuffer::filled(list.len(), |dst| dst.copy_from_slice(&list))?;
+        let effect =
+            GlobalBuffer::filled(4, |dst| dst.copy_from_slice(&DROPEFFECT_COPY.to_le_bytes()))?;
+        let _clipboard = OpenedClipboard::open()?;
+        unsafe { EmptyClipboard() }.map_err(|e| format!("Failed to empty the clipboard: {e}"))?;
+        files.publish(CF_HDROP)?;
+        effect.publish(effect_format)?;
         Ok(unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() })
     }
 }
