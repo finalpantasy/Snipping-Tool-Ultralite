@@ -148,6 +148,10 @@ English · 简体中文 · 繁體中文 · Español · Français · Português (
 
 Hindi, Arabic, Bengali, Urdu and Thai need a text-shaping engine to display correctly and are planned. Spotted a clumsy translation? Each language is one plain text file in [`locales/`](locales); pull requests are welcome.
 
+## For AI agents and scripts
+
+Snipping Tool UL has a built-in [MCP](https://modelcontextprotocol.io) server, so Claude, Codex, Cursor and other AI agents can take screenshots, read text on screen with OCR, list windows and copy files to the clipboard, all locally. Run `snipping-tool-ul mcp`, or use the same features from the command line (`capture`, `ocr`, `copy`, `monitors`, `windows`, `voice-note`). See [Agent tools](docs/AGENT-TOOLS.md).
+
 ## FAQ
 
 <details>

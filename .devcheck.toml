@@ -1,0 +1,2 @@
+# Settings for devcheck (any-repository checker); `cargo xtask check` does the same here.
+cargo_args = ["--release", "--locked"]

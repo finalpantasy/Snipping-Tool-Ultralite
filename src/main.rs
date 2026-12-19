@@ -5329,98 +5329,134 @@ fn run_cli_capture(
     clipboard: bool,
     save: Option<String>,
     delay: u64,
-    region: Option<capture::ScreenRect>,
+    target: Option<snipping_tool_ul::agent::Target>,
+    json: bool,
 ) {
+    use snipping_tool_ul::agent;
     if delay > 0 {
         tracing::info!("Waiting {} seconds...", delay);
         std::thread::sleep(std::time::Duration::from_secs(delay));
     }
 
-    // If neither --clipboard nor --save: open interactive overlay
-    if !clipboard && save.is_none() && region.is_none() {
+    // If neither --clipboard nor --save nor a target: open interactive overlay
+    if !clipboard && save.is_none() && target.is_none() {
         tracing::info!("Opening interactive capture...");
         let config = Config::load();
         snipping_tool_ul::i18n::set_language(&config.general.language);
         run_tray_app_with_immediate_capture(config);
         return;
     }
-
-    // Non-interactive: capture full screen directly
-    let capturer = match capture::create_capturer() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("Failed to create capturer: {}", e);
-            std::process::exit(1);
+    // A target alone copies, as --region always has.
+    let clipboard = clipboard || save.is_none();
+    let fail = |what: &str, e: String| -> ! {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "error": format!("{what}: {e}")})
+            );
+        } else {
+            eprintln!("{what}: {e}");
         }
-    };
-
-    #[cfg(target_os = "windows")]
-    let capture_result = match region {
-        Some(rect) => capture::capture_region(rect).map(|screen| vec![screen]),
-        None => capturer.capture_all_screens(),
-    };
-    #[cfg(not(target_os = "windows"))]
-    let capture_result = if region.is_some() {
-        Err(capture::CaptureError::PlatformError(
-            "--region is supported on Windows only".to_string(),
-        ))
-    } else {
-        capturer.capture_all_screens()
-    };
-    let screens = match capture_result {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Capture failed: {}", e);
-            std::process::exit(1);
-        }
-    };
-
-    if screens.is_empty() {
-        eprintln!("No screens captured");
         std::process::exit(1);
-    }
+    };
 
-    let screen = &screens[0];
+    let shot = agent::capture(&target.unwrap_or(agent::Target::Screen))
+        .unwrap_or_else(|e| fail("Capture failed", e));
+    let (w, h) = (shot.rect.width, shot.rect.height);
     tracing::info!(
         "CLI capture: {}x{} physical pixels at ({},{})",
-        screen.width,
-        screen.height,
-        screen.x_offset,
-        screen.y_offset
+        w,
+        h,
+        shot.rect.x,
+        shot.rect.y
     );
 
     // --clipboard and --save are independent; both can be given at once.
     if clipboard {
-        match export::copy_to_clipboard(&screen.pixels, screen.width, screen.height) {
-            Ok(_) => {
-                println!(
-                    "Copied {}x{} screenshot to clipboard",
-                    screen.width, screen.height
-                );
+        agent::copy_image(&shot.rgba, w, h).unwrap_or_else(|e| fail("Clipboard error", e));
+        if !json {
+            println!("Copied {}x{} screenshot to clipboard", w, h);
+        }
+    }
+    if let Some(path) = &save {
+        agent::save(&shot, std::path::Path::new(path)).unwrap_or_else(|e| fail("Save error", e));
+        if !json {
+            println!("Saved to {}", path);
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"ok": true, "rect": agent::rect_json(shot.rect), "copied": clipboard, "path": save})
+        );
+    }
+}
+
+/// The agent-facing subcommands: JSON or plain text on stdout, errors on
+/// stderr with exit code 1.
+fn run_agent_command(command: Commands) {
+    use snipping_tool_ul::agent;
+    let done = |result: Result<String, String>| match result {
+        Ok(out) => println!("{out}"),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    match command {
+        Commands::Ocr { path, words } => done(agent::load_image(&path).and_then(|(rgba, w, h)| {
+            if words {
+                agent::ocr_words(rgba, w, h).map(|v| v.to_string())
+            } else {
+                agent::ocr(rgba, w, h)
             }
-            Err(e) => {
-                eprintln!("Clipboard error: {}", e);
+        })),
+        Commands::Copy { path } => done(
+            agent::copy_file(&path)
+                .map(|kind| format!("Copied {} to the clipboard as {kind}", path.display())),
+        ),
+        Commands::Monitors => done(
+            snipping_tool_ul::mcp::call_tool("list_monitors", &serde_json::json!({}))
+                .map(first_text),
+        ),
+        Commands::Windows => done(
+            snipping_tool_ul::mcp::call_tool("list_windows", &serde_json::json!({}))
+                .map(first_text),
+        ),
+        Commands::VoiceNote {
+            seconds,
+            no_microphone,
+            pc_sound,
+            out,
+        } => {
+            let mut args = serde_json::json!({"seconds": seconds, "microphone": !no_microphone, "pc_sound": pc_sound});
+            if let Some(out) = out {
+                args["path"] = serde_json::json!(out);
+            }
+            done(snipping_tool_ul::mcp::call_tool("record_voice_note", &args).map(first_text))
+        }
+        Commands::Mcp => {
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            if let Err(e) = snipping_tool_ul::mcp::serve(
+                stdin.lock(),
+                stdout.lock(),
+                &mut snipping_tool_ul::mcp::call_tool,
+            ) {
+                eprintln!("MCP server stopped: {e}");
                 std::process::exit(1);
             }
         }
+        _ => unreachable!("not an agent command"),
     }
-    if let Some(path) = save {
-        let img =
-            match image::RgbaImage::from_raw(screen.width, screen.height, screen.pixels.clone()) {
-                Some(img) => img,
-                None => {
-                    eprintln!("Invalid image data ({}x{})", screen.width, screen.height);
-                    std::process::exit(1);
-                }
-            };
-        match img.save(&path) {
-            Ok(_) => println!("Saved to {}", path),
-            Err(e) => {
-                eprintln!("Save error: {}", e);
-                std::process::exit(1);
-            }
-        }
-    }
+}
+
+fn first_text(content: Vec<serde_json::Value>) -> String {
+    content
+        .first()
+        .and_then(|c| c["text"].as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn main() {
@@ -5497,14 +5533,35 @@ fn main() {
             save,
             delay,
             region,
+            monitor,
+            window,
+            foreground,
+            json,
         }) => {
-            run_cli_capture(
-                clipboard || (region.is_some() && save.is_none()),
-                save,
-                delay,
-                region,
-            );
+            use snipping_tool_ul::agent::Target;
+            let target = if let Some(rect) = region {
+                Some(Target::Region(rect))
+            } else if let Some(i) = monitor {
+                Some(Target::Monitor(i))
+            } else if let Some(title) = window {
+                Some(Target::Window(title))
+            } else if foreground {
+                Some(Target::Foreground)
+            } else if clipboard || save.is_some() {
+                Some(Target::Screen)
+            } else {
+                None
+            };
+            run_cli_capture(clipboard, save, delay, target, json);
         }
+        Some(
+            command @ (Commands::Ocr { .. }
+            | Commands::Copy { .. }
+            | Commands::Monitors
+            | Commands::Windows
+            | Commands::VoiceNote { .. }
+            | Commands::Mcp),
+        ) => run_agent_command(command),
         Some(Commands::Install {
             apply,
             replace_windows_snipping_tool,

@@ -9,3 +9,5 @@ The user's explicit permission for hidden desktop testing permits a narrowly sco
 Keep personal names and machine-specific paths out of source, documentation, packages, and embedded build paths. Preserve third-party copyright and license notices. No upstream Git history or remote is part of this standalone repository.
 
 No installation, startup registration, public upload, commit, push, publication, or destructive changes without explicit authorization.
+
+Agent tools: `snipping-tool-ul mcp` (MCP server) and the `capture`/`ocr`/`copy`/`monitors`/`windows`/`voice-note` commands are documented in docs/AGENT-TOOLS.md. Before handing work back, run `cargo xtask check` (add `--json` for a machine-readable summary, `--full` for every suite); it runs at below-normal priority and only flags warnings on changed lines.

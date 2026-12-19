@@ -46,7 +46,60 @@ pub enum Commands {
         /// Physical desktop x,y,width,height; negative origins are supported
         #[arg(long, allow_hyphen_values = true)]
         region: Option<crate::capture::ScreenRect>,
+
+        /// Capture one monitor, numbered from 0 as `monitors` lists them
+        #[arg(long, conflicts_with_all = ["region", "window", "foreground"])]
+        monitor: Option<usize>,
+
+        /// Capture the front-most window whose title contains this text
+        #[arg(long, conflicts_with_all = ["region", "foreground"])]
+        window: Option<String>,
+
+        /// Capture the focused window
+        #[arg(long, conflicts_with = "region")]
+        foreground: bool,
+
+        /// Print the result as one line of JSON
+        #[arg(long)]
+        json: bool,
     },
+
+    /// Read the text in an image file with the built-in OCR
+    Ocr {
+        /// Image file (PNG, JPEG or WebP)
+        path: std::path::PathBuf,
+        /// Print each word with its box, as JSON
+        #[arg(long)]
+        words: bool,
+    },
+
+    /// Put a file on the clipboard: images as pictures, other files as files
+    Copy { path: std::path::PathBuf },
+
+    /// List monitors as JSON, with physical desktop rectangles
+    Monitors,
+
+    /// List visible windows as JSON, front to back
+    Windows,
+
+    /// Record a voice note for a set time and copy the file to the clipboard
+    VoiceNote {
+        /// Seconds to record (0.5 to 600)
+        #[arg(long)]
+        seconds: f64,
+        /// Leave the microphone out
+        #[arg(long)]
+        no_microphone: bool,
+        /// Also record what the PC plays
+        #[arg(long)]
+        pc_sound: bool,
+        /// Where to save the .m4a file
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+
+    /// Serve screenshot, OCR, clipboard and voice-note tools to AI agents (MCP over stdio)
+    Mcp,
 
     /// Install for the current user; preview unless --apply is given
     Install {

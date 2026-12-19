@@ -6,10 +6,13 @@
 //!   notices                          write docs/DEPENDENCY_NOTICES.md
 //!   chart                            write docs/media/comparison-{light,dark}.svg
 //!   concepts                         write design/frosted/{capture,editor}-frosted.svg
+//!   i18n                             regenerate locales/_template.toml, report gaps
+//!   check [--full] [--json] [--base REF]  format, translations, lint and tests for what changed
 //!
 //! Every command takes `--root DIR` (default: current directory).
 
 mod chart;
+mod check;
 mod concepts;
 mod i18n;
 mod notices;
@@ -33,7 +36,7 @@ pub fn write_crlf(path: &Path, text: &str) -> Res<()> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: cargo xtask <png-size <file> [--expect WxH] | package-windows [--out DIR] | notices | chart | concepts | i18n> [--root DIR]"
+        "usage: cargo xtask <png-size <file> [--expect WxH] | package-windows [--out DIR] | notices | chart | concepts | i18n | check [--full] [--json] [--base REF]> [--root DIR]"
     );
     ExitCode::from(2)
 }
@@ -81,6 +84,20 @@ fn main() -> ExitCode {
         "chart" => chart::run(&root),
         "concepts" => concepts::run(&root),
         "i18n" => i18n::run(&root),
+        "check" => {
+            let base = positional
+                .iter()
+                .position(|a| a == "--base")
+                .and_then(|i| positional.get(i + 1).cloned());
+            check::run_check(
+                &root,
+                &check::Options {
+                    full: positional.iter().any(|a| a == "--full"),
+                    json: positional.iter().any(|a| a == "--json"),
+                    base,
+                },
+            )
+        }
         _ => return usage(),
     };
     match result {

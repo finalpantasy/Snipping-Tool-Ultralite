@@ -1,4 +1,5 @@
 pub mod about;
+pub mod agent;
 pub mod autostart;
 pub mod background;
 pub mod canvas;
@@ -26,6 +27,7 @@ pub mod icons;
 pub mod installer;
 pub mod instance;
 pub mod launcher;
+pub mod mcp;
 pub mod native_surface;
 pub mod ocr;
 pub mod overlay;

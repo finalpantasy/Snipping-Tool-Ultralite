@@ -87,7 +87,9 @@ pub fn run(root: &Path) -> Result<ExitCode, String> {
         .map(|e| e.path())
         .filter(|p| {
             p.extension().is_some_and(|e| e == "toml")
-                && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('_'))
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('_'))
         })
         .collect();
     files.sort();
