@@ -53,3 +53,9 @@ Updated: 2026-12-26
 - Add read-back tests for MP4 duration, frame count, timestamps, resolution and audio where enabled.
 - Run isolated live capture, 10-minute dropped-frame soak, 1080p60 and 1440p60 benchmarks, and compare idle snip performance with 0.3.32.
 - Run all upstream CI steps, portable packaging, and GitHub bot checks on a draft PR. Do not merge or publish a release until all blockers are resolved and maintainers approve.
+## Hosted CI status
+
+- Fork-side draft validation PR: https://github.com/s66ql/Snipping-Tool-Ultralite/pull/1
+- Upstream contribution draft PR: https://github.com/finalpantasy/Snipping-Tool-Ultralite/pull/4
+- The upstream PR's first workflow run is blocked with action_required because the upstream maintainer must approve workflows from this fork. This cannot be approved by the fork author.
+- GitHub Actions workflows have now been enabled on the user's fork. A subsequent branch push will trigger fork-side CI; those results, not local-only checks, are the acceptance signal for this commit.
