@@ -263,6 +263,55 @@ impl H264Writer {
     }
 }
 
+/// Read back a finalized MP4 through Media Foundation's source reader. This
+/// verifies that the container opens, exposes an H.264 video stream and yields
+/// the expected dimensions, nominal frame rate and encoded sample count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoMetadata {
+    pub width: u32,
+    pub height: u32,
+    pub fps_numerator: u32,
+    pub fps_denominator: u32,
+    pub frames: u64,
+}
+
+pub fn inspect_mp4(path: &Path) -> Result<VideoMetadata, String> {
+    let _platform = Platform::start()?;
+    let fail = |error: windows::core::Error| format!("Cannot read MP4: {error}");
+    let reader = unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None) }
+        .map_err(fail)?;
+    let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let current = unsafe { reader.GetCurrentMediaType(stream) }.map_err(fail)?;
+    let subtype = unsafe { current.GetGUID(&MF_MT_SUBTYPE) }.map_err(fail)?;
+    if subtype != MFVideoFormat_H264 {
+        return Err("MP4 video stream is not H.264".into());
+    }
+    let size = unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE) }.map_err(fail)?;
+    let rate = unsafe { current.GetUINT64(&MF_MT_FRAME_RATE) }.map_err(fail)?;
+    let mut metadata = VideoMetadata {
+        width: (size >> 32) as u32,
+        height: size as u32,
+        fps_numerator: (rate >> 32) as u32,
+        fps_denominator: rate as u32,
+        frames: 0,
+    };
+    loop {
+        let mut flags = 0u32;
+        let mut sample = None;
+        unsafe { reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample)) }
+            .map_err(fail)?;
+        if sample.is_some() {
+            metadata.frames += 1;
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+            break;
+        }
+    }
+    if metadata.frames == 0 || metadata.width == 0 || metadata.height == 0 {
+        return Err("MP4 contains no video samples".into());
+    }
+    Ok(metadata)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +365,11 @@ mod tests {
             assert_eq!(writer.frames_written(), 60);
             assert!((writer.duration_seconds() - 1.0).abs() < 0.0001);
             writer.finish()?;
+            let metadata = inspect_mp4(&path)?;
+            assert_eq!((metadata.width, metadata.height), (64, 64));
+            assert_eq!((metadata.fps_numerator, metadata.fps_denominator), (60, 1));
+            assert_eq!(metadata.frames, 60);
+
             let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
             assert!(metadata.len() > 0);
             Ok::<(), String>(())

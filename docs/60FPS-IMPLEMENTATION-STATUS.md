@@ -25,6 +25,7 @@ Updated: 2026-12-27
 - Disk safety: refuse to start below 2 GiB free; automatically stop and finalize below a 1 GiB reserve; report disk-monitor failures and stop safely.
 - Odd monitor dimensions are handled by cropping only the final row and/or column to an even H.264 4:2:0 frame size; the captured source dimensions remain checked for display-mode changes.
 - Hand-edited or stale recording FPS values are normalized to the supported 60 FPS default; the supported 30 FPS and 60 FPS choices round-trip unchanged.
+- A Media Foundation source-reader regression test opens a finalized MP4 and checks its H.264 subtype, encoded dimensions, nominal frame rate and sample count. Decoder output, seeking, authoritative duration and audio-track validation remain outstanding.
 
 ## Local verification completed
 
