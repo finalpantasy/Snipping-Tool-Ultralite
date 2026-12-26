@@ -25,6 +25,11 @@ pub struct TrayState {
     voice_item: Option<MenuItem>,
     voice_hotkey: RefCell<Option<String>>,
     voice_recording: std::cell::Cell<bool>,
+    /// Starts or stops a Windows screen recording.
+    pub video_id: Option<tray_icon::menu::MenuId>,
+    video_item: Option<MenuItem>,
+    video_hotkey: RefCell<Option<String>>,
+    video_recording: std::cell::Cell<bool>,
     pub delay_3_id: tray_icon::menu::MenuId,
     pub delay_5_id: tray_icon::menu::MenuId,
     pub delay_10_id: tray_icon::menu::MenuId,
@@ -54,6 +59,7 @@ pub fn create_tray() -> Result<TrayState, String> {
     let delay_5_item = MenuItem::new(tr("Capture in 5s"), true, None);
     let delay_10_item = MenuItem::new(tr("Capture in 10s"), true, None);
     let voice_item = cfg!(windows).then(|| MenuItem::new(voice_text(None, false), true, None));
+    let video_item = cfg!(windows).then(|| MenuItem::new(video_text(None, false), true, None));
     let history_item = MenuItem::new(tr("History"), true, None);
     let autostart_item = CheckMenuItem::new(
         tr("Start on login"),
@@ -71,6 +77,7 @@ pub fn create_tray() -> Result<TrayState, String> {
     let delay_5_id = delay_5_item.id().clone();
     let delay_10_id = delay_10_item.id().clone();
     let voice_id = voice_item.as_ref().map(|item| item.id().clone());
+    let video_id = video_item.as_ref().map(|item| item.id().clone());
     let history_id = history_item.id().clone();
     let autostart_id = autostart_item.id().clone();
     let settings_id = settings_item.id().clone();
@@ -84,6 +91,9 @@ pub fn create_tray() -> Result<TrayState, String> {
     menu.append(&delay_5_item).map_err(|e| e.to_string())?;
     menu.append(&delay_10_item).map_err(|e| e.to_string())?;
     if let Some(item) = &voice_item {
+        menu.append(item).map_err(|e| e.to_string())?;
+    }
+    if let Some(item) = &video_item {
         menu.append(item).map_err(|e| e.to_string())?;
     }
     menu.append(&history_item).map_err(|e| e.to_string())?;
@@ -120,6 +130,10 @@ pub fn create_tray() -> Result<TrayState, String> {
         voice_item,
         voice_hotkey: RefCell::new(None),
         voice_recording: std::cell::Cell::new(false),
+        video_id,
+        video_item,
+        video_hotkey: RefCell::new(None),
+        video_recording: std::cell::Cell::new(false),
         delay_3_id,
         delay_5_id,
         delay_10_id,
@@ -180,6 +194,24 @@ impl TrayState {
         }
     }
 
+    /// Screen recording item: its shortcut, and Stop while recording.
+    pub fn update_video(&self, hotkey: Option<&str>, recording: bool) {
+        *self.video_hotkey.borrow_mut() = hotkey.map(str::to_string);
+        self.video_recording.set(recording);
+        if let Some(item) = &self.video_item {
+            item.set_text(video_text(hotkey, recording));
+        }
+        let tooltip = if recording {
+            format!("Snipping Tool UL\n{}", tr("Recording the screen"))
+        } else if self.voice_recording.get() {
+            format!("Snipping Tool UL\n{}", tr("Recording a voice note"))
+        } else {
+            capture_hotkey_text(self.capture_hotkey.borrow().as_deref()).1
+        };
+        if let Err(error) = self._tray.set_tooltip(Some(tooltip)) {
+            tracing::warn!("Could not update the tray tooltip: {error}");
+        }
+    }
     /// Re-applies every label in the active language.
     pub fn relabel(&self) {
         let capture = self.capture_hotkey.borrow().clone();
@@ -188,6 +220,8 @@ impl TrayState {
         self.update_repeat_hotkey(repeat.as_deref());
         let voice = self.voice_hotkey.borrow().clone();
         self.update_voice(voice.as_deref(), self.voice_recording.get());
+        let video = self.video_hotkey.borrow().clone();
+        self.update_video(video.as_deref(), self.video_recording.get());
         self.window_capture_item.set_text(tr("Capture Window"));
         self.delay_items[0].set_text(tr("Capture in 3s"));
         self.delay_items[1].set_text(tr("Capture in 5s"));
@@ -219,6 +253,17 @@ fn voice_text(hotkey: Option<&str>, recording: bool) -> String {
     }
 }
 
+fn video_text(hotkey: Option<&str>, recording: bool) -> String {
+    let label = if recording {
+        tr("Stop screen recording")
+    } else {
+        tr("Record screen (video only)")
+    };
+    match hotkey {
+        Some(binding) => format!("{label}\t{binding}"),
+        None => label.to_string(),
+    }
+}
 fn repeat_text(hotkey: Option<&str>) -> String {
     match hotkey {
         Some(binding) => format!("{}\t{binding}", tr("Snip same area again")),

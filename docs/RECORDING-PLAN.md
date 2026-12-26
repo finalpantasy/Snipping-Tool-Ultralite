@@ -74,3 +74,6 @@ Any mix works: microphone only, PC sound only, both (mixed into one track), or n
 ## Not in 0.4.0
 
 Webcam overlay, drawing during recording, editing beyond trim, and recording on macOS or Linux.
+## Implementation update — 2026-12-26
+
+A development-only video capture MVP is being built on feat/60fps-screen-recording: primary-monitor Windows Graphics Capture, timestamped video-only H.264 MP4, 30/60 FPS selection, tray/Home start-stop, and clipboard file delivery. It is not yet the complete 0.4.0 scope. See docs/60FPS-IMPLEMENTATION-STATUS.md for implemented work, local verification and release blockers. In particular, audio muxing, region/window selection, the floating recording bar, GPU conversion, preview/trim, isolated live capture and performance benchmarks remain outstanding. Do not publish 0.4.0 based on the MVP alone.

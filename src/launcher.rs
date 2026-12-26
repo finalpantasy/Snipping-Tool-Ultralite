@@ -39,6 +39,7 @@ pub enum Action {
     Settings,
     Quit,
     History,
+    Record,
     Upload,
     DismissUploadFeedback,
     UploadFeedbackBody,
@@ -143,6 +144,8 @@ pub struct Model {
     pub copied: bool,
     /// Shortcut that snips the previous area again, when registered.
     pub repeat_hotkey: Option<String>,
+    /// True while a screen recording is active or finalizing.
+    pub video_recording: bool,
     /// Copy finished just now: the button flashes until this moment.
     pub flash_until: Option<std::time::Instant>,
 }
@@ -167,6 +170,7 @@ impl Model {
             update: None,
             copied: false,
             repeat_hotkey: None,
+            video_recording: false,
             flash_until: None,
         }
     }
@@ -398,6 +402,7 @@ impl Model {
                 (Action::AutoSave, 143.),
                 (Action::ConfirmUpload, 199.),
                 (Action::Connect, 231.),
+                (Action::Record, 263.),
                 (Action::Settings, 287.),
                 (Action::Quit, 323.),
             ]
@@ -761,6 +766,14 @@ impl Model {
                     self.workflow.upload_host == host,
                 ),
                 Action::History => (tr("Capture history").into(), false),
+                Action::Record => (
+                    if self.video_recording {
+                        tr("Stop screen recording").into()
+                    } else {
+                        tr("Record screen (video only)").into()
+                    },
+                    false,
+                ),
                 Action::Settings => (tr("Settings & appearance").into(), false),
                 Action::Quit => (tr("Quit Snipping Tool UL").into(), false),
                 _ => continue,
@@ -774,6 +787,7 @@ impl Model {
                 Action::AutoSave => "save",
                 Action::ConfirmUpload | Action::Connect | Action::SetHost(_) => "upload",
                 Action::History => "history",
+                Action::Record => "screen",
                 Action::Quit => "power",
                 _ => "gear",
             };

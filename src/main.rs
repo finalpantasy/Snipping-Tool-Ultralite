@@ -140,6 +140,8 @@ enum UserEvent {
     /// A voice note stopped: copied to the clipboard as a file, or why not.
     #[cfg(windows)]
     VoiceNoteFinished(Result<snipping_tool_ul::recording::voice::Note, String>),
+    #[cfg(windows)]
+    VideoFinished(Result<std::path::PathBuf, String>),
     IntegrationReady(Result<String, String>),
     /// The weekly update check finished; Some when a newer release exists.
     UpdateChecked(Option<snipping_tool_ul::update_check::Release>),
@@ -255,9 +257,19 @@ struct App {
     _voice_hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
     voice_hotkey_id: Option<u32>,
     registered_voice_hotkey: Option<String>,
+    #[cfg(windows)]
+    _video_hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
+    #[cfg(windows)]
+    video_hotkey_id: Option<u32>,
+    #[cfg(windows)]
+    registered_video_hotkey: Option<String>,
     /// The voice note being recorded.
     #[cfg(windows)]
     voice: Option<snipping_tool_ul::recording::voice::VoiceRecorder>,
+    #[cfg(windows)]
+    video_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(windows)]
+    exit_after_video: bool,
     /// The last snip's area in desktop pixels, for the repeat shortcut.
     last_region: Option<capture::ScreenRect>,
     /// Set by the repeat shortcut and taken by the next capture.
@@ -365,7 +377,17 @@ impl App {
             voice_hotkey_id: None,
             registered_voice_hotkey: None,
             #[cfg(windows)]
+            _video_hotkey_manager: None,
+            #[cfg(windows)]
+            video_hotkey_id: None,
+            #[cfg(windows)]
+            registered_video_hotkey: None,
+            #[cfg(windows)]
             voice: None,
+            #[cfg(windows)]
+            video_stop: None,
+            #[cfg(windows)]
+            exit_after_video: false,
             last_region: None,
             repeat_region: None,
             copy_press: None,
@@ -477,6 +499,12 @@ impl App {
         }
         match action {
             HomeAction::Quit => {
+                #[cfg(windows)]
+                if self.video_recording() {
+                    self.exit_after_video = true;
+                    self.toggle_video_recording();
+                    return;
+                }
                 event_loop.exit();
                 return;
             }
@@ -555,6 +583,10 @@ impl App {
                 self.config.workflow.confirm_upload = !self.config.workflow.confirm_upload
             }
             HomeAction::Settings => self.open_settings(event_loop),
+            #[cfg(windows)]
+            HomeAction::Record => self.toggle_video_recording(),
+            #[cfg(not(windows))]
+            HomeAction::Record => {}
             HomeAction::History => self.open_history(event_loop),
             HomeAction::OpenUpdate => self.open_update_page(),
             HomeAction::Upload => self.do_upload(event_loop, false),
@@ -826,6 +858,8 @@ impl App {
         }
         self.register_repeat_hotkey();
         self.register_voice_hotkey();
+        #[cfg(windows)]
+        self.register_video_hotkey();
     }
 
     /// Follows the working capture shortcut. A clash with another app only
@@ -888,6 +922,172 @@ impl App {
         self.sync_voice_indicator();
     }
 
+    #[cfg(windows)]
+    fn register_video_hotkey(&mut self) {
+        self._video_hotkey_manager = None;
+        self.video_hotkey_id = None;
+        self.registered_video_hotkey = None;
+        let wanted = self.config.recording.video_hotkey.trim().to_string();
+        let clashes = Some(wanted.as_str()) == self.registered_hotkey.as_deref()
+            || Some(wanted.as_str()) == self.registered_repeat_hotkey.as_deref()
+            || Some(wanted.as_str()) == self.registered_voice_hotkey.as_deref();
+        if !wanted.is_empty() && !clashes {
+            match snipping_tool_ul::hotkey::register_hotkey(&wanted) {
+                Ok((manager, id)) => {
+                    self._video_hotkey_manager = Some(manager);
+                    self.video_hotkey_id = Some(id);
+                    self.registered_video_hotkey = Some(wanted);
+                }
+                Err(error) => {
+                    tracing::warn!("Screen recording shortcut {wanted} unavailable: {error}")
+                }
+            }
+        }
+        self.sync_video_indicator();
+    }
+
+    #[cfg(windows)]
+    fn is_video_hotkey(&self, id: u32) -> bool {
+        self.video_hotkey_id == Some(id)
+    }
+
+    #[cfg(windows)]
+    fn video_recording(&self) -> bool {
+        self.video_stop.is_some()
+    }
+
+    #[cfg(windows)]
+    fn sync_video_indicator(&mut self) {
+        let recording = self.video_recording();
+        let hotkey = self.registered_video_hotkey.clone();
+        if let Some(tray) = &self.tray {
+            tray.update_video(hotkey.as_deref(), recording);
+        }
+        if let Some(home) = &mut self.launcher {
+            home.model.video_recording = recording;
+            home.window.request_redraw();
+        }
+    }
+
+    /// Start or stop a 60 FPS video-only screen recording.
+    #[cfg(windows)]
+    fn toggle_video_recording(&mut self) {
+        use snipping_tool_ul::recording;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if let Some(stop) = &self.video_stop {
+            stop.store(true, Ordering::Release);
+            let _ = Notification::new()
+                .summary(tr("Stopping screen recording"))
+                .body(tr("Finalizing the MP4 file..."))
+                .timeout(3000)
+                .show();
+            return;
+        }
+        if self.voice.is_some() {
+            let _ = Notification::new()
+                .summary(tr("Screen recording not started"))
+                .body(tr(
+                    "Stop the voice note before starting a screen recording.",
+                ))
+                .timeout(5000)
+                .show();
+            return;
+        }
+
+        let path = recording::recordings_dir().and_then(|dir| {
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                format!("Cannot create recording folder {}: {error}", dir.display())
+            })?;
+            Ok(recording::new_video_path(&dir))
+        });
+        let path = match path {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = Notification::new()
+                    .summary(tr("Screen recording not started"))
+                    .body(&error)
+                    .timeout(6000)
+                    .show();
+                return;
+            }
+        };
+
+        let partial_path = path.with_extension("partial.mp4");
+        let stop = Arc::new(AtomicBool::new(false));
+        self.video_stop = Some(stop.clone());
+        self.sync_video_indicator();
+        let fps = if self.config.recording.video_fps == 30 {
+            30
+        } else {
+            60
+        };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                recording::windows_capture::record_primary_monitor(partial_path.clone(), fps, stop)
+                    .and_then(|_| {
+                        std::fs::rename(&partial_path, &path).map_err(|error| {
+                            format!("Could not finalize {}: {error}", path.display())
+                        })?;
+                        let ticket = snipping_tool_ul::clipboard_queue::reserve();
+                        snipping_tool_ul::clipboard_queue::run(ticket, || {
+                            snipping_tool_ul::clipboard_image::write_files(&[path.as_path()])
+                                .map(|_| ())
+                        })
+                        .map_err(|error| {
+                            format!(
+                                "Recording saved to {} but clipboard copy failed: {error}",
+                                path.display()
+                            )
+                        })?;
+                        Ok(path.clone())
+                    })
+            }))
+            .unwrap_or_else(|_| {
+                let _ = std::fs::remove_file(&partial_path);
+                Err("Screen recording worker panicked; the incomplete file was removed.".into())
+            });
+            let _ = proxy.send_event(UserEvent::VideoFinished(result));
+        });
+
+        let stop_hint = self.registered_video_hotkey.as_deref().map_or_else(
+            || tr("Choose Stop screen recording in the tray or Home Options menu.").to_string(),
+            |hotkey| {
+                trf(
+                    "Press {hotkey} again to stop and copy the MP4.",
+                    &[("hotkey", &hotkey)],
+                )
+            },
+        );
+        let _ = Notification::new()
+            .summary(tr("Screen recording started"))
+            .body(&format!("60 FPS · {stop_hint}"))
+            .timeout(5000)
+            .show();
+    }
+
+    #[cfg(windows)]
+    fn video_recording_finished(&mut self, result: Result<std::path::PathBuf, String>) {
+        self.video_stop = None;
+        self.sync_video_indicator();
+        match result {
+            Ok(path) => {
+                let _ = Notification::new()
+                    .summary(tr("Screen recording copied"))
+                    .body(&path.display().to_string())
+                    .timeout(6000)
+                    .show();
+            }
+            Err(error) => {
+                let _ = Notification::new()
+                    .summary(tr("Screen recording failed"))
+                    .body(&error)
+                    .timeout(8000)
+                    .show();
+            }
+        }
+    }
     fn is_voice_hotkey(&self, id: u32) -> bool {
         self.voice_hotkey_id == Some(id)
     }
@@ -913,6 +1113,14 @@ impl App {
     #[cfg(windows)]
     fn toggle_voice_note(&mut self) {
         use snipping_tool_ul::recording::{self, voice};
+        if self.video_recording() {
+            let _ = Notification::new()
+                .summary(tr("Voice note not started"))
+                .body(tr("Stop the screen recording first."))
+                .timeout(5000)
+                .show();
+            return;
+        }
         if let Some(recorder) = self.voice.take() {
             self.sync_voice_indicator();
             let proxy = self.proxy.clone();
@@ -1533,8 +1741,14 @@ impl App {
             self.needs_redraw = true;
             self.editor_ui.sync_preferences(&self.config);
             snipping_tool_ul::theme::set_mode(self.config.theme_mode());
-            if self.config.hotkey.capture != old_binding && !self.cli_only {
-                self.register_hotkey_with_fallback(true);
+            if !self.cli_only {
+                if self.config.hotkey.capture != old_binding {
+                    self.register_hotkey_with_fallback(true);
+                } else {
+                    self.register_voice_hotkey();
+                    #[cfg(windows)]
+                    self.register_video_hotkey();
+                }
             }
         } else {
             // Discard any live theme preview from the Settings toggle.
@@ -2301,6 +2515,9 @@ impl App {
                     self.trigger_capture(event_loop);
                 } else if tray.voice_id.as_ref() == Some(&event.id) {
                     self.toggle_voice_note();
+                } else if tray.video_id.as_ref() == Some(&event.id) {
+                    #[cfg(windows)]
+                    self.toggle_video_recording();
                 } else if event.id == tray.repeat_id {
                     // The tray menu was just on screen; let it disappear first.
                     self.trigger_repeat_capture(event_loop, true);
@@ -2354,6 +2571,14 @@ impl App {
                     self.open_history(event_loop);
                 } else if event.id == tray.quit_id {
                     tracing::info!("Quit requested");
+                    #[cfg(windows)]
+                    if self.video_recording() {
+                        self.exit_after_video = true;
+                        self.toggle_video_recording();
+                    } else {
+                        event_loop.exit();
+                    }
+                    #[cfg(not(windows))]
                     event_loop.exit();
                 } else if event.id == tray.settings_id {
                     tracing::info!("Settings menu item clicked");
@@ -2977,6 +3202,13 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::ShowHome => self.show_home(event_loop),
             #[cfg(windows)]
             UserEvent::VoiceNoteFinished(result) => self.voice_note_finished(result),
+            #[cfg(windows)]
+            UserEvent::VideoFinished(result) => {
+                self.video_recording_finished(result);
+                if self.exit_after_video {
+                    event_loop.exit();
+                }
+            }
             UserEvent::Status {
                 revision,
                 message,
@@ -5082,7 +5314,12 @@ impl ApplicationHandler<UserEvent> for App {
 
         // Drain ALL pending hotkey events, not just one per wakeup
         while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-            if event.state == global_hotkey::HotKeyState::Pressed && self.is_voice_hotkey(event.id)
+            #[cfg(windows)]
+            if event.state == global_hotkey::HotKeyState::Pressed && self.is_video_hotkey(event.id)
+            {
+                self.toggle_video_recording();
+            } else if event.state == global_hotkey::HotKeyState::Pressed
+                && self.is_voice_hotkey(event.id)
             {
                 self.toggle_voice_note();
             } else if event.state == global_hotkey::HotKeyState::Pressed

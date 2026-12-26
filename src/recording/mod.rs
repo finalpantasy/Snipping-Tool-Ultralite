@@ -35,3 +35,25 @@ pub fn new_voice_note_path(dir: &std::path::Path) -> PathBuf {
     }
     path
 }
+
+#[cfg(windows)]
+pub mod video;
+
+#[cfg(windows)]
+pub mod windows_capture;
+/// A new, not-yet-existing path for a screen recording in dir.
+pub fn new_video_path(dir: &std::path::Path) -> PathBuf {
+    let base = mix::file_name(
+        crate::i18n::tr("Screen recording"),
+        "mp4",
+        chrono::Local::now().naive_local(),
+    );
+    let mut path = dir.join(&base);
+    let stem = base.trim_end_matches(".mp4").to_string();
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}).mp4"));
+        n += 1;
+    }
+    path
+}

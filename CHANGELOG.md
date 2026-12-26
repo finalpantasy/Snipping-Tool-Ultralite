@@ -281,3 +281,8 @@
 ## 0.2.0
 
 - Frosted native home/editor, pointer-centered zoom and Catbox upload.
+## Unreleased — 60 FPS screen recording development
+
+- Added an experimental Windows video-only primary-monitor capture path with timestamped H.264 MP4 output, 30/60 FPS selection, tray/Home start-stop, global shortcut and clipboard file delivery.
+- Added frame timestamp/duration handling, faster-than-target frame dropping, final-sample duration finalization, resolution-aware bitrate and settings migration tests.
+- Not a release entry: audio muxing, region/window selection, recording bar, pause/resume, GPU conversion, preview/trim, isolated live capture, performance acceptance and GitHub checks remain outstanding.

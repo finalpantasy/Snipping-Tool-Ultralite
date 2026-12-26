@@ -1,0 +1,320 @@
+//! Timestamped H.264 MP4 writer for Windows Media Foundation.
+//!
+//! Frames are tightly packed BGRA/RGB32. Source capture timestamps are preserved.
+//! Variable frame durations keep desktop-idle gaps from speeding up playback.
+use std::path::Path;
+use windows::core::HSTRING;
+use windows::Win32::Media::MediaFoundation::*;
+
+const HNS_PER_SECOND: i64 = 10_000_000;
+fn target_bitrate_bps(width: u32, height: u32, fps: u32) -> u32 {
+    ((u64::from(width) * u64::from(height) * u64::from(fps) * 7) / 100).clamp(4_000_000, 60_000_000)
+        as u32
+}
+
+struct Platform;
+impl Platform {
+    fn start() -> Result<Self, String> {
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }
+            .map_err(|e| format!("Media Foundation is not available: {e}"))?;
+        Ok(Self)
+    }
+}
+impl Drop for Platform {
+    fn drop(&mut self) {
+        let _ = unsafe { MFShutdown() };
+    }
+}
+
+fn packed_pair(a: u32, b: u32) -> u64 {
+    (u64::from(a) << 32) | u64::from(b)
+}
+
+fn frame_period_hns(fps: u32) -> i64 {
+    HNS_PER_SECOND / i64::from(fps)
+}
+
+/// Writes a timestamped H.264 MP4. The last sample is held until the next
+/// timestamp so its duration, including the final quiet interval, is correct.
+pub struct H264Writer {
+    writer: IMFSinkWriter,
+    stream: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    frames: u64,
+    dropped_frames: u64,
+    first_timestamp: Option<i64>,
+    last_timestamp: Option<i64>,
+    pending: Option<IMFSample>,
+    _platform: Platform,
+}
+
+impl H264Writer {
+    pub fn create(path: &Path, width: u32, height: u32, fps: u32) -> Result<Self, String> {
+        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+            return Err("Video dimensions must be positive even numbers".into());
+        }
+        if !(1..=120).contains(&fps) {
+            return Err("Frame rate must be between 1 and 120 FPS".into());
+        }
+        let frame_bytes = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("Video frame is too large")?;
+        if frame_bytes > i32::MAX as u32 {
+            return Err("Video frame is too large".into());
+        }
+
+        let platform = Platform::start()?;
+        let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
+        let mut attributes = None;
+        unsafe { MFCreateAttributes(&mut attributes, 2) }
+            .map_err(|e| fail("Recording setup failed", e))?;
+        let attributes = attributes.ok_or("Recording setup failed")?;
+        unsafe {
+            attributes
+                .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
+                .map_err(|e| fail("MP4 setup failed", e))?;
+            attributes
+                .SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
+                .map_err(|e| fail("Encoder setup failed", e))?;
+            attributes
+                .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+                .map_err(|e| fail("Hardware encoder setup failed", e))?;
+        }
+        let writer = unsafe {
+            MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
+        }
+        .map_err(|e| fail("Cannot create MP4 file", e))?;
+
+        let output = unsafe { MFCreateMediaType() }.map_err(|e| fail("H.264 setup failed", e))?;
+        unsafe {
+            output
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| fail("H.264 setup failed", e))?;
+            output
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(|e| fail("H.264 setup failed", e))?;
+            output
+                .SetUINT32(&MF_MT_AVG_BITRATE, target_bitrate_bps(width, height, fps))
+                .map_err(|e| fail("H.264 setup failed", e))?;
+            output
+                .SetUINT64(&MF_MT_FRAME_SIZE, packed_pair(width, height))
+                .map_err(|e| fail("H.264 setup failed", e))?;
+            output
+                .SetUINT64(&MF_MT_FRAME_RATE, packed_pair(fps, 1))
+                .map_err(|e| fail("H.264 setup failed", e))?;
+            output
+                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_pair(1, 1))
+                .map_err(|e| fail("H.264 setup failed", e))?;
+            output
+                .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(|e| fail("H.264 setup failed", e))?;
+        }
+        let stream = unsafe { writer.AddStream(&output) }
+            .map_err(|e| fail("H.264 stream setup failed", e))?;
+
+        let input =
+            unsafe { MFCreateMediaType() }.map_err(|e| fail("Frame input setup failed", e))?;
+        unsafe {
+            input
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| fail("Frame input setup failed", e))?;
+            input
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                .map_err(|e| fail("Frame input setup failed", e))?;
+            input
+                .SetUINT64(&MF_MT_FRAME_SIZE, packed_pair(width, height))
+                .map_err(|e| fail("Frame input setup failed", e))?;
+            input
+                .SetUINT64(&MF_MT_FRAME_RATE, packed_pair(fps, 1))
+                .map_err(|e| fail("Frame input setup failed", e))?;
+            input
+                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_pair(1, 1))
+                .map_err(|e| fail("Frame input setup failed", e))?;
+            input
+                .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(|e| fail("Frame input setup failed", e))?;
+            input
+                .SetUINT32(&MF_MT_DEFAULT_STRIDE, width * 4)
+                .map_err(|e| fail("Frame input setup failed", e))?;
+        }
+        unsafe { writer.SetInputMediaType(stream, &input, None) }
+            .map_err(|e| fail("No compatible H.264 encoder is available", e))?;
+        unsafe { writer.BeginWriting() }.map_err(|e| fail("Cannot start MP4 recording", e))?;
+        Ok(Self {
+            writer,
+            stream,
+            width,
+            height,
+            fps,
+            frames: 0,
+            dropped_frames: 0,
+            first_timestamp: None,
+            last_timestamp: None,
+            pending: None,
+            _platform: platform,
+        })
+    }
+
+    /// Submit one BGRA frame at its Windows Graphics Capture timestamp.
+    pub fn write_bgra_at(&mut self, pixels: &[u8], capture_time_hns: i64) -> Result<(), String> {
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("Invalid frame dimensions")?;
+        if pixels.len() != expected {
+            return Err(format!(
+                "Expected {expected} frame bytes, got {}",
+                pixels.len()
+            ));
+        }
+        if capture_time_hns < 0 {
+            return Err("Capture timestamp cannot be negative".into());
+        }
+        let origin = *self.first_timestamp.get_or_insert(capture_time_hns);
+        let timestamp = capture_time_hns.saturating_sub(origin);
+        if let Some(last) = self.last_timestamp {
+            let delta = timestamp.saturating_sub(last);
+            if delta < frame_period_hns(self.fps) {
+                self.dropped_frames += 1;
+                return Ok(());
+            }
+            self.flush_pending(delta)?;
+        }
+        let buffer = unsafe { MFCreateMemoryBuffer(pixels.len() as u32) }
+            .map_err(|e| format!("Cannot allocate video frame: {e}"))?;
+        let mut ptr = std::ptr::null_mut();
+        unsafe { buffer.Lock(&mut ptr, None, None) }
+            .map_err(|e| format!("Cannot lock video frame: {e}"))?;
+        // SAFETY: MF allocated a buffer at least pixels.len() bytes long.
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), ptr, pixels.len()) };
+        unsafe { buffer.Unlock() }.map_err(|e| format!("Cannot unlock video frame: {e}"))?;
+        unsafe { buffer.SetCurrentLength(pixels.len() as u32) }
+            .map_err(|e| format!("Cannot submit video frame: {e}"))?;
+        let sample =
+            unsafe { MFCreateSample() }.map_err(|e| format!("Cannot create video sample: {e}"))?;
+        unsafe {
+            sample
+                .AddBuffer(&buffer)
+                .map_err(|e| format!("Cannot attach video frame: {e}"))?;
+            sample
+                .SetSampleTime(timestamp)
+                .map_err(|e| format!("Cannot timestamp video frame: {e}"))?;
+        }
+        self.pending = Some(sample);
+        self.last_timestamp = Some(timestamp);
+        self.frames += 1;
+        Ok(())
+    }
+
+    /// Constant-cadence helper for deterministic synthetic writer tests.
+    pub fn write_bgra(&mut self, pixels: &[u8]) -> Result<(), String> {
+        self.write_bgra_at(pixels, self.time_of(self.frames))
+    }
+
+    fn flush_pending(&mut self, duration: i64) -> Result<(), String> {
+        let Some(sample) = self.pending.take() else {
+            return Ok(());
+        };
+        unsafe {
+            sample
+                .SetSampleDuration(duration.max(1))
+                .map_err(|e| format!("Cannot set video frame duration: {e}"))?;
+            self.writer
+                .WriteSample(self.stream, &sample)
+                .map_err(|e| format!("Video encode failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn time_of(&self, frame: u64) -> i64 {
+        (u128::from(frame) * HNS_PER_SECOND as u128 / u128::from(self.fps)) as i64
+    }
+    pub fn frames_written(&self) -> u64 {
+        self.frames
+    }
+    pub fn frames_dropped(&self) -> u64 {
+        self.dropped_frames
+    }
+    pub fn duration_seconds(&self) -> f64 {
+        self.last_timestamp
+            .map(|last| (last + frame_period_hns(self.fps)) as f64 / HNS_PER_SECOND as f64)
+            .unwrap_or(0.0)
+    }
+    pub fn finish_at(mut self, total_duration_hns: i64) -> Result<(), String> {
+        let had_frames = self.frames > 0;
+        if let Some(last) = self.last_timestamp {
+            let duration = total_duration_hns
+                .saturating_sub(last)
+                .max(frame_period_hns(self.fps));
+            self.flush_pending(duration)?;
+        }
+        unsafe { self.writer.Finalize() }.map_err(|e| format!("Failed to finalize MP4: {e}"))?;
+        if !had_frames {
+            return Err("No video frames were captured".into());
+        }
+        Ok(())
+    }
+    pub fn finish(self) -> Result<(), String> {
+        let duration = self.time_of(self.frames);
+        self.finish_at(duration)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+    #[test]
+    fn writer_drops_early_frames_and_keeps_capture_gaps() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let path = std::env::temp_dir().join(format!("stul-video-vfr-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = (|| {
+            let mut writer = H264Writer::create(&path, 64, 64, 60)?;
+            let frame = vec![128u8; 64 * 64 * 4];
+            writer.write_bgra_at(&frame, 1_000_000)?;
+            writer.write_bgra_at(&frame, 1_100_000)?;
+            writer.write_bgra_at(&frame, 1_166_666)?;
+            writer.write_bgra_at(&frame, 1_666_666)?;
+            assert_eq!(writer.frames_written(), 3);
+            assert_eq!(writer.frames_dropped(), 1);
+            writer.finish_at(2_000_000)?;
+            let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+            assert!(metadata.len() > 0);
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        unsafe { CoUninitialize() };
+        result.unwrap();
+    }
+    #[test]
+    fn writes_a_finalized_60fps_mp4() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let path =
+            std::env::temp_dir().join(format!("stul-video-writer-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = (|| {
+            let mut writer = H264Writer::create(&path, 64, 64, 60)?;
+            let mut frame = vec![0u8; 64 * 64 * 4];
+            for n in 0..60u8 {
+                for px in frame.as_chunks_mut::<4>().0 {
+                    px.copy_from_slice(&[n, 80, 160, 255]);
+                }
+                writer.write_bgra(&frame)?;
+            }
+            assert_eq!(writer.frames_written(), 60);
+            assert!((writer.duration_seconds() - 1.0).abs() < 0.0001);
+            writer.finish()?;
+            let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+            assert!(metadata.len() > 0);
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        unsafe { CoUninitialize() };
+        result.unwrap();
+    }
+}

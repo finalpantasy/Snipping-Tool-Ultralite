@@ -1,0 +1,55 @@
+# 60 FPS screen recording implementation status
+
+Updated: 2026-12-26
+
+## Current branch
+
+- Branch: feat/60fps-screen-recording
+- Base: upstream main at c11eed2
+- Installed application: 0.3.32 remains unchanged. No installer, startup registration, or live app replacement was performed.
+- Release target in the approved plan: 0.4.0.
+- Current state: **development MVP only; not ready to publish or merge**.
+
+## Implemented in the development branch
+
+- Windows Graphics Capture session for the primary monitor, running on the crate's free-threaded capture worker.
+- Video-only H.264 MP4 output through Media Foundation.
+- 60 FPS default, with a 30 FPS fallback option in Settings.
+- Source capture timestamps are retained in the MP4 timeline. The writer holds one sample until the next timestamp so frame durations and the final quiet interval can be finalized correctly.
+- Frames arriving faster than the selected cadence are dropped and counted; large gaps remain gaps rather than speeding up playback.
+- Resolution-aware target bitrate (bounded 4–60 Mbps) and Media Foundation hardware transforms requested where available. The actual encoder selected is not yet measured.
+- Start/Stop from the Home Options menu and tray, with Ctrl+Shift+Alt+R by default.
+- Recordings are written under the existing recordings folder, finalized from a partial path, and copied to the clipboard as a file.
+- Stop and app-quit paths request capture shutdown and wait for finalization. Video recording and voice-note recording are mutually exclusive.
+- Settings migration defaults old configs to 60 FPS and the new shortcut.
+
+## Local verification completed
+
+- cargo fmt --all -- --check: passed.
+- cargo check --locked: passed after the capture, writer, tray, home-menu and Settings integration.
+- cargo test --lib --locked: 119 passed, 0 failed, 3 ignored at the last completed run (before the latest bitrate and config migration tests were added).
+- cargo clippy --locked --all-targets: completed successfully; the repository emitted existing warnings. The current PR CI run must be treated as authoritative for the final revision.
+- The initial cargo test --all-targets baseline completed with 506 passed, 0 failed; that run preceded the current UI integration and is not a release acceptance result.
+- A later full cargo test --locked local attempt exceeded the PC's available memory during linking and was stopped by the tool session. It is not counted as a pass.
+- Local PC build jobs were limited to one or two to reduce memory pressure. No release build was run on the working PC after memory pressure was observed.
+
+## Release blockers
+
+1. **Capture selection:** current implementation captures the primary monitor only. It is not connected to the existing region/window/full-screen picker.
+2. **Recording bar:** no floating timer/control bar, Pause/Resume, countdown, or Esc cancellation yet.
+3. **Audio:** video mode is currently video-only. Microphone and WASAPI loopback are not muxed into the MP4. Existing voice notes remain a separate feature.
+4. **GPU pipeline:** frame bytes are read back for the CPU H.264 writer. GPU crop and BGRA-to-NV12 conversion are not implemented or verified.
+5. **Performance:** no sustained 1080p60/1440p60/4K benchmark, dropped-frame soak, memory budget, or idle-regression comparison has been completed.
+6. **Live capture acceptance:** not run on the working desktop. It must run on an isolated hidden desktop or suitable Windows CI runner.
+7. **After Stop:** no preview, trim, GIF export, upload, History entry, or 7-day cleanup integration.
+8. **Packaging and release:** no final 0.4.0 version bump, portable package verification, signed/attested release, or upstream PR checks have passed yet.
+
+## Required next steps
+
+- Add region/window capture and crop/scale handling.
+- Add a floating recording bar with Pause/Resume/Stop and safe cancellation.
+- Decide and implement audio track support (mic, PC loopback, both, or neither) with A/V sync tests; otherwise explicitly scope the release to video-only and revise the approved plan.
+- Use the D3D11 video processor or another verified GPU path for crop and NV12 conversion, then verify hardware/software encoder selection.
+- Add read-back tests for MP4 duration, frame count, timestamps, resolution and audio where enabled.
+- Run isolated live capture, 10-minute dropped-frame soak, 1080p60 and 1440p60 benchmarks, and compare idle snip performance with 0.3.32.
+- Run all upstream CI steps, portable packaging, and GitHub bot checks on a draft PR. Do not merge or publish a release until all blockers are resolved and maintainers approve.

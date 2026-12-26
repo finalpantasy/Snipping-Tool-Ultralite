@@ -1,0 +1,186 @@
+//! Live Windows Graphics Capture source for video recording.
+
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+
+use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::frame::Frame;
+use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::monitor::Monitor;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+};
+
+use super::video::H264Writer;
+
+type CaptureError = Box<dyn std::error::Error + Send + Sync>;
+
+struct ComApartment;
+impl ComApartment {
+    fn initialize() -> Result<Self, String> {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .map_err(|error| format!("Could not initialize the recording MTA: {error}"))?;
+        Ok(Self)
+    }
+}
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        use windows::Win32::System::Com::CoUninitialize;
+        unsafe { CoUninitialize() };
+    }
+}
+
+// The handler is created and called on the capture worker. CaptureControl joins
+// that worker before the coordinator finalizes the writer through its callback.
+struct ThreadAffineWriter(H264Writer);
+// SAFETY: the writer is only accessed under the handler mutex; finalization is
+// performed after CaptureControl::stop has joined the callback thread.
+unsafe impl Send for ThreadAffineWriter {}
+
+struct MonitorRecording {
+    writer: Option<ThreadAffineWriter>,
+    first_frame_at: Option<Instant>,
+    width: u32,
+    height: u32,
+    scratch: Vec<u8>,
+}
+
+impl MonitorRecording {
+    fn finish(&mut self) -> Result<(), String> {
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
+        };
+        let frames = writer.0.frames_written();
+        let dropped = writer.0.frames_dropped();
+        let duration = self
+            .first_frame_at
+            .map(|start| (start.elapsed().as_nanos() / 100) as i64)
+            .unwrap_or(0);
+        writer.0.finish_at(duration)?;
+        tracing::info!("Screen recording finalized: {frames} frames, {dropped} dropped");
+        Ok(())
+    }
+}
+
+impl GraphicsCaptureApiHandler for MonitorRecording {
+    type Flags = (PathBuf, u32, u32, u32);
+    type Error = CaptureError;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        let (path, fps, width, height) = ctx.flags;
+        let writer = H264Writer::create(&path, width, height, fps)
+            .map(ThreadAffineWriter)
+            .map_err(std::io::Error::other)?;
+        Ok(Self {
+            writer: Some(writer),
+            first_frame_at: None,
+            width,
+            height,
+            scratch: Vec::new(),
+        })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        _control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        if frame.width() != self.width || frame.height() != self.height {
+            return Err(std::io::Error::other(format!(
+                "Display size changed during recording ({}x{} to {}x{})",
+                self.width,
+                self.height,
+                frame.width(),
+                frame.height()
+            ))
+            .into());
+        }
+        let timestamp = frame.timestamp()?.Duration;
+        self.first_frame_at.get_or_insert_with(Instant::now);
+        let buffer = frame.buffer()?;
+        let pixels = buffer.as_nopadding_buffer(&mut self.scratch);
+        self.writer
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("Recording already stopped"))?
+            .0
+            .write_bgra_at(pixels, timestamp)
+            .map_err(std::io::Error::other)?;
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        self.finish().map_err(std::io::Error::other)?;
+        Ok(())
+    }
+}
+
+/// Capture the primary monitor until the stop flag becomes true.
+/// Windows Graphics Capture is event-driven. Real source timestamps are kept
+/// in the MP4 so a quiet desktop does not cause the recording to play faster.
+pub fn record_primary_monitor(
+    path: PathBuf,
+    fps: u32,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let _com = ComApartment::initialize()?;
+    if !(1..=120).contains(&fps) {
+        return Err("Frame rate must be between 1 and 120 FPS".into());
+    }
+    let monitor = Monitor::primary().map_err(|e| format!("Cannot find primary monitor: {e}"))?;
+    let width = monitor
+        .width()
+        .map_err(|e| format!("Cannot read monitor width: {e}"))?;
+    let height = monitor
+        .height()
+        .map_err(|e| format!("Cannot read monitor height: {e}"))?;
+    if width == 0 || height == 0 {
+        return Err("Primary monitor has invalid dimensions".into());
+    }
+
+    let settings = Settings::new(
+        monitor,
+        CursorCaptureSettings::WithCursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps))),
+        DirtyRegionSettings::ReportAndRender,
+        ColorFormat::Bgra8,
+        (path.clone(), fps, width, height),
+    );
+    let capture = match MonitorRecording::start_free_threaded(settings) {
+        Ok(capture) => capture,
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("Windows screen capture failed to start: {error}"));
+        }
+    };
+    let callback = capture.callback();
+
+    while !stop.load(Ordering::Acquire) && !capture.is_finished() {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // stop() posts WM_QUIT and joins the capture worker. Only then is the
+    // callback idle and safe to finalize; this also handles a static desktop.
+    let stop_result = capture
+        .stop()
+        .map_err(|e| format!("Could not stop screen capture: {e}"));
+    let finish_result = callback.lock().finish();
+    if let Err(error) = stop_result {
+        let _ = finish_result;
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    if let Err(error) = finish_result {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(())
+}
