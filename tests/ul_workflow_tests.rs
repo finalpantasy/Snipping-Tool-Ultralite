@@ -106,7 +106,8 @@ fn quit_is_visible_in_options_and_reachable_by_mouse_and_keyboard() {
         m.hit(Point::new(quit.rect.x + 20., quit.rect.y + 16.)),
         Some(Action::Quit)
     );
-    for _ in 0..7 {
+    // The options menu has eight focusable entries, ending with Quit.
+    for _ in 0..8 {
         m.navigate(1, 660.);
     }
     assert_eq!(m.enter(660.), Some(Action::Quit));

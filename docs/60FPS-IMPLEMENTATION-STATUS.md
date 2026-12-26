@@ -33,7 +33,7 @@ Updated: 2026-12-26
 - cargo clippy --locked --all-targets: completed successfully; the repository emitted existing warnings. The current PR CI run must be treated as authoritative for the final revision.
 - The initial cargo test --all-targets baseline completed with 506 passed, 0 failed; that run preceded the current UI integration and is not a release acceptance result.
 - A later full cargo test --locked local attempt exceeded the PC's available memory during linking and was stopped by the tool session. It is not counted as a pass.
-- Local PC build jobs were limited to one or two to reduce memory pressure. No release build was run on the working PC after memory pressure was observed.
+- Local PC build jobs were limited to one or two to reduce memory pressure. No release build was run on the working PC after memory pressure was observed. The user prefers short, targeted capture checks rather than 30–60-minute sessions or an oversized testbench.
 
 ## Release blockers
 
@@ -53,7 +53,7 @@ Updated: 2026-12-26
 - Decide and implement audio track support (mic, PC loopback, both, or neither) with A/V sync tests; otherwise explicitly scope the release to video-only and revise the approved plan.
 - Use the D3D11 video processor or another verified GPU path for crop and NV12 conversion, then verify hardware/software encoder selection.
 - Add read-back tests for MP4 duration, frame count, timestamps, resolution and audio where enabled.
-- Run isolated live capture, 10-minute dropped-frame soak, 1080p60 and 1440p60 benchmarks, and compare idle snip performance with 0.3.32.
+- Run one short isolated 10–20-second live capture at the intended resolution; verify playback, duration, resolution, 60 FPS metadata, visible motion, and dropped-frame count. Spot-check CPU and compare idle snip responsiveness with 0.3.32. Avoid long soak tests and multi-resolution benchmark suites unless explicitly requested.
 - Run all upstream CI steps, portable packaging, and GitHub bot checks on a draft PR. Do not merge or publish a release until all blockers are resolved and maintainers approve.
 ## Hosted CI status
 

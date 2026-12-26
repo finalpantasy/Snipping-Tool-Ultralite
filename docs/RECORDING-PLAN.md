@@ -59,7 +59,7 @@ Any mix works: microphone only, PC sound only, both (mixed into one track), or n
 | Stop to file on the clipboard (1-minute voice note / 1-minute 1080p video) | 200 ms / 500 ms or less |
 | CPU while recording 1080p at 30 fps with the hardware encoder | 5% or less on the test PC |
 | Extra memory while recording | 150 MB or less |
-| Dropped frames over a 10-minute 4K recording | under 1% |
+| Dropped frames over a short 10–20-second target-resolution capture | under 1% |
 
 ## Tests (all headless)
 
