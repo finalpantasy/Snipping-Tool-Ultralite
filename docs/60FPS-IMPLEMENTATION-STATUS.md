@@ -35,7 +35,7 @@ Updated: 2026-12-27
 - cargo test --lib --locked: 119 passed, 0 failed, 3 ignored at the last completed run (before the latest bitrate and config migration tests were added).
 - cargo clippy --locked --all-targets: completed successfully; the repository emitted existing warnings. The current PR CI run must be treated as authoritative for the final revision.
 - The initial cargo test --all-targets baseline completed with 506 passed, 0 failed; that run preceded the current UI integration and is not a release acceptance result.
-- Latest local validation on 2026-12-27 before the current documentation/test-only follow-up: `cargo xtask check --json` passed format, all 15 translation catalogs, changed-file lint, and 131 tests across the library and voice-note suites (0 failed, 4 ignored). This targeted command is not a substitute for the full hosted Windows workflow.
+- Latest local validation on 2026-12-27 after cache cleanup: `cargo xtask check --json` passed format, all 15 translation catalogs, changed-file lint, and 127 library tests (0 failed, 3 ignored). The earlier changed-file run also passed the voice-note suite: 131 total (0 failed, 4 ignored). This targeted command is not a substitute for the full hosted Windows workflow.
 - A later full cargo test --locked local attempt exceeded the PC's available memory during linking and was stopped by the tool session. It is not counted as a pass.
 - Local PC build jobs were limited to one or two to reduce memory pressure. No release build was run on the working PC after memory pressure was observed. The user prefers short, targeted capture checks rather than 30–60-minute sessions or an oversized testbench.
 
