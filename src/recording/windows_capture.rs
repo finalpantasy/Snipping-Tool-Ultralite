@@ -48,6 +48,14 @@ unsafe impl Send for ThreadAffineWriter {}
 const START_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const STOP_FREE_BYTES: u64 = 1024 * 1024 * 1024;
 
+fn has_start_space(available: u64) -> bool {
+    available >= START_MIN_FREE_BYTES
+}
+
+fn below_stop_reserve(available: u64) -> bool {
+    available < STOP_FREE_BYTES
+}
+
 fn free_space_bytes(path: &Path) -> Result<u64, String> {
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let directory = path
@@ -191,7 +199,7 @@ pub fn record_primary_monitor(
 ) -> Result<VideoCaptureResult, String> {
     let _com = ComApartment::initialize()?;
     let initial_free = free_space_bytes(&path)?;
-    if initial_free < START_MIN_FREE_BYTES {
+    if !has_start_space(initial_free) {
         let available_mib = initial_free / (1024 * 1024);
         return Err(trf(
             "At least 2 GiB of free disk space is required to start recording ({available} MiB available).",
@@ -238,7 +246,7 @@ pub fn record_primary_monitor(
         if last_disk_check.elapsed() >= Duration::from_secs(1) {
             last_disk_check = Instant::now();
             match free_space_bytes(&path) {
-                Ok(available) if available < STOP_FREE_BYTES => {
+                Ok(available) if below_stop_reserve(available) => {
                     stopped_for_low_disk = true;
                     stop.store(true, Ordering::Release);
                     break;
@@ -295,5 +303,24 @@ mod dimension_tests {
         let mut output = Vec::new();
         assert!(crop_odd_edges(&[0; 8], 3, 3, &mut output).is_err());
         assert!(crop_odd_edges(&[0; 4], 1, 1, &mut output).is_err());
+    }
+}
+
+#[cfg(test)]
+mod disk_guard_tests {
+    use super::{below_stop_reserve, has_start_space, START_MIN_FREE_BYTES, STOP_FREE_BYTES};
+
+    #[test]
+    fn recording_start_requires_at_least_two_gib_free() {
+        assert!(!has_start_space(START_MIN_FREE_BYTES - 1));
+        assert!(has_start_space(START_MIN_FREE_BYTES));
+        assert!(has_start_space(START_MIN_FREE_BYTES + 1));
+    }
+
+    #[test]
+    fn recording_stops_only_below_the_one_gib_reserve() {
+        assert!(below_stop_reserve(STOP_FREE_BYTES - 1));
+        assert!(!below_stop_reserve(STOP_FREE_BYTES));
+        assert!(!below_stop_reserve(STOP_FREE_BYTES + 1));
     }
 }

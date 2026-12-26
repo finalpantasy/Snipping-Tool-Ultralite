@@ -26,7 +26,7 @@
 "Arrow" = ""
 # src/overlay/toolbar.rs:44
 "Arrow (A)" = ""
-# src/recording/windows_capture.rs:196
+# src/recording/windows_capture.rs:204
 "At least 2 GiB of free disk space is required to start recording ({available} MiB available)." = ""
 # src/main.rs:1970
 "Auto-save failed: {e}" = ""
