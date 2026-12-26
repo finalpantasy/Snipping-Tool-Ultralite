@@ -141,7 +141,15 @@ enum UserEvent {
     #[cfg(windows)]
     VoiceNoteFinished(Result<snipping_tool_ul::recording::voice::Note, String>),
     #[cfg(windows)]
-    VideoFinished(Result<std::path::PathBuf, String>),
+    VideoFinished(
+        Result<
+            (
+                std::path::PathBuf,
+                snipping_tool_ul::recording::VideoCaptureResult,
+            ),
+            String,
+        >,
+    ),
     IntegrationReady(Result<String, String>),
     /// The weekly update check finished; Some when a newer release exists.
     UpdateChecked(Option<snipping_tool_ul::update_check::Release>),
@@ -1026,10 +1034,11 @@ impl App {
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 recording::windows_capture::record_primary_monitor(partial_path.clone(), fps, stop)
-                    .and_then(|_| {
-                        std::fs::rename(&partial_path, &path).map_err(|error| {
-                            format!("Could not finalize {}: {error}", path.display())
-                        })?;
+                    .and_then(|capture_result| {
+                        if let Err(error) = std::fs::rename(&partial_path, &path) {
+                            let _ = std::fs::remove_file(&partial_path);
+                            return Err(format!("Could not finalize {}: {error}", path.display()));
+                        }
                         let ticket = snipping_tool_ul::clipboard_queue::reserve();
                         snipping_tool_ul::clipboard_queue::run(ticket, || {
                             snipping_tool_ul::clipboard_image::write_files(&[path.as_path()])
@@ -1041,7 +1050,7 @@ impl App {
                                 path.display()
                             )
                         })?;
-                        Ok(path.clone())
+                        Ok((path.clone(), capture_result))
                     })
             }))
             .unwrap_or_else(|_| {
@@ -1062,21 +1071,40 @@ impl App {
         );
         let _ = Notification::new()
             .summary(tr("Screen recording started"))
-            .body(&format!("60 FPS · {stop_hint}"))
+            .body(&trf(
+                "{fps} FPS - {stop_hint}. Stops automatically at 1 GiB free space.",
+                &[("fps", &fps), ("stop_hint", &stop_hint)],
+            ))
             .timeout(5000)
             .show();
     }
 
     #[cfg(windows)]
-    fn video_recording_finished(&mut self, result: Result<std::path::PathBuf, String>) {
+    fn video_recording_finished(
+        &mut self,
+        result: Result<
+            (
+                std::path::PathBuf,
+                snipping_tool_ul::recording::VideoCaptureResult,
+            ),
+            String,
+        >,
+    ) {
         self.video_stop = None;
         self.sync_video_indicator();
         match result {
-            Ok(path) => {
+            Ok((path, capture_result)) => {
+                let summary = if capture_result.stopped_for_low_disk {
+                    tr("Screen recording stopped to protect disk space")
+                } else if capture_result.disk_check_failed {
+                    tr("Screen recording stopped because disk monitoring failed")
+                } else {
+                    tr("Screen recording copied")
+                };
                 let _ = Notification::new()
-                    .summary(tr("Screen recording copied"))
+                    .summary(summary)
                     .body(&path.display().to_string())
-                    .timeout(6000)
+                    .timeout(7000)
                     .show();
             }
             Err(error) => {

@@ -1,6 +1,6 @@
 //! Live Windows Graphics Capture source for video recording.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -17,6 +17,8 @@ use windows_capture::settings::{
 };
 
 use super::video::H264Writer;
+use super::VideoCaptureResult;
+use crate::i18n::trf;
 
 type CaptureError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -43,6 +45,20 @@ struct ThreadAffineWriter(H264Writer);
 // SAFETY: the writer is only accessed under the handler mutex; finalization is
 // performed after CaptureControl::stop has joined the callback thread.
 unsafe impl Send for ThreadAffineWriter {}
+const START_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const STOP_FREE_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn free_space_bytes(path: &Path) -> Result<u64, String> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let directory = path
+        .parent()
+        .ok_or("Recording path has no parent directory")?;
+    let directory = windows::core::HSTRING::from(directory.as_os_str());
+    let mut available = 0u64;
+    unsafe { GetDiskFreeSpaceExW(&directory, Some(&mut available), None, None) }
+        .map_err(|error| format!("Cannot check free disk space: {error}"))?;
+    Ok(available)
+}
 
 struct MonitorRecording {
     writer: Option<ThreadAffineWriter>,
@@ -128,8 +144,16 @@ pub fn record_primary_monitor(
     path: PathBuf,
     fps: u32,
     stop: Arc<AtomicBool>,
-) -> Result<(), String> {
+) -> Result<VideoCaptureResult, String> {
     let _com = ComApartment::initialize()?;
+    let initial_free = free_space_bytes(&path)?;
+    if initial_free < START_MIN_FREE_BYTES {
+        let available_mib = initial_free / (1024 * 1024);
+        return Err(trf(
+            "At least 2 GiB of free disk space is required to start recording ({available} MiB available).",
+            &[("available", &available_mib)],
+        ));
+    }
     if !(1..=120).contains(&fps) {
         return Err("Frame rate must be between 1 and 120 FPS".into());
     }
@@ -163,7 +187,27 @@ pub fn record_primary_monitor(
     };
     let callback = capture.callback();
 
+    let mut stopped_for_low_disk = false;
+    let mut disk_check_failed = false;
+    let mut last_disk_check = Instant::now();
     while !stop.load(Ordering::Acquire) && !capture.is_finished() {
+        if last_disk_check.elapsed() >= Duration::from_secs(1) {
+            last_disk_check = Instant::now();
+            match free_space_bytes(&path) {
+                Ok(available) if available < STOP_FREE_BYTES => {
+                    stopped_for_low_disk = true;
+                    stop.store(true, Ordering::Release);
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("Disk-space monitoring failed during recording: {error}");
+                    disk_check_failed = true;
+                    stop.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
 
@@ -182,5 +226,8 @@ pub fn record_primary_monitor(
         let _ = std::fs::remove_file(&path);
         return Err(error);
     }
-    Ok(())
+    Ok(VideoCaptureResult {
+        stopped_for_low_disk,
+        disk_check_failed,
+    })
 }

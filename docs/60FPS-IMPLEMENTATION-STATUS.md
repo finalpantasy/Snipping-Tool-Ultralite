@@ -22,11 +22,13 @@ Updated: 2026-12-26
 - Recordings are written under the existing recordings folder, finalized from a partial path, and copied to the clipboard as a file.
 - Stop and app-quit paths request capture shutdown and wait for finalization. Video recording and voice-note recording are mutually exclusive.
 - Settings migration defaults old configs to 60 FPS and the new shortcut.
+- Disk safety: refuse to start below 2 GiB free; automatically stop and finalize below a 1 GiB reserve; report disk-monitor failures and stop safely.
 
 ## Local verification completed
 
 - cargo fmt --all -- --check: passed.
-- cargo check --locked: passed after the capture, writer, tray, home-menu and Settings integration.
+- cargo check --locked: passed after the capture, writer, tray, home-menu, Settings, and disk-guard integration.
+- cargo xtask i18n: 410 source strings; 0 missing and 0 stale entries across all 15 non-English catalogs.
 - cargo test --lib --locked: 119 passed, 0 failed, 3 ignored at the last completed run (before the latest bitrate and config migration tests were added).
 - cargo clippy --locked --all-targets: completed successfully; the repository emitted existing warnings. The current PR CI run must be treated as authoritative for the final revision.
 - The initial cargo test --all-targets baseline completed with 506 passed, 0 failed; that run preceded the current UI integration and is not a release acceptance result.
@@ -58,4 +60,5 @@ Updated: 2026-12-26
 - Fork-side draft validation PR: https://github.com/s66ql/Snipping-Tool-Ultralite/pull/1
 - Upstream contribution draft PR: https://github.com/finalpantasy/Snipping-Tool-Ultralite/pull/4
 - The upstream PR's first workflow run is blocked with action_required because the upstream maintainer must approve workflows from this fork. This cannot be approved by the fork author.
+- The first fork-side CI run failed only the translation-catalog test; all new strings have now been translated, stale keys removed, and cargo xtask i18n reports 0 missing/0 stale. A new push is required to rerun hosted CI.
 - GitHub Actions workflows have now been enabled on the user's fork. A subsequent branch push will trigger fork-side CI; those results, not local-only checks, are the acceptance signal for this commit.

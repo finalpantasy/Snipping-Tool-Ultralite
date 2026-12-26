@@ -284,5 +284,6 @@
 ## Unreleased — 60 FPS screen recording development
 
 - Added an experimental Windows video-only primary-monitor capture path with timestamped H.264 MP4 output, 30/60 FPS selection, tray/Home start-stop, global shortcut and clipboard file delivery.
-- Added frame timestamp/duration handling, faster-than-target frame dropping, final-sample duration finalization, resolution-aware bitrate and settings migration tests.
+- Added frame timestamp/duration handling, faster-than-target frame dropping, final-sample duration finalization, resolution-aware bitrate, settings migration tests, and a 2 GiB start / 1 GiB stop disk-space guard.
+- Added translations for all new screen-recording strings in the 15 supported non-English catalogs; removed stale voice-note labels.
 - Not a release entry: audio muxing, region/window selection, recording bar, pause/resume, GPU conversion, preview/trim, isolated live capture, performance acceptance and GitHub checks remain outstanding.

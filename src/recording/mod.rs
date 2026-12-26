@@ -38,6 +38,14 @@ pub fn new_voice_note_path(dir: &std::path::Path) -> PathBuf {
 
 #[cfg(windows)]
 pub mod video;
+/// Outcome metadata for a finalized video capture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoCaptureResult {
+    /// Recording stopped automatically to preserve the configured free-space reserve.
+    pub stopped_for_low_disk: bool,
+    /// Disk-space monitoring failed during capture; recording was stopped safely.
+    pub disk_check_failed: bool,
+}
 
 #[cfg(windows)]
 pub mod windows_capture;
