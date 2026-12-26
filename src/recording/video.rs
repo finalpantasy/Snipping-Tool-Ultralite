@@ -269,6 +269,13 @@ mod tests {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
     #[test]
+    fn bitrate_is_bounded_and_scales_with_resolution_and_fps() {
+        assert_eq!(target_bitrate_bps(640, 480, 30), 4_000_000);
+        assert_eq!(target_bitrate_bps(1920, 1080, 60), 8_709_120);
+        assert_eq!(target_bitrate_bps(7680, 4320, 120), 60_000_000);
+    }
+
+    #[test]
     fn writer_drops_early_frames_and_keeps_capture_gaps() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
         let path = std::env::temp_dir().join(format!("stul-video-vfr-{}.mp4", std::process::id()));

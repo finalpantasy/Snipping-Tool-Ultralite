@@ -1,4 +1,4 @@
-//! Voice notes now; screen video is planned (docs/RECORDING-PLAN.md).
+//! Voice notes and experimental Windows screen recording (docs/RECORDING-PLAN.md).
 pub mod mix;
 
 #[cfg(windows)]
