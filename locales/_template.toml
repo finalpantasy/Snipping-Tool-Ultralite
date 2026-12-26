@@ -22,11 +22,11 @@
 "App" = ""
 # src/windows_integration.rs:53
 "Applying..." = ""
-# src/config.rs:260
+# src/config.rs:267
 "Arrow" = ""
 # src/overlay/toolbar.rs:44
 "Arrow (A)" = ""
-# src/recording/windows_capture.rs:152
+# src/recording/windows_capture.rs:196
 "At least 2 GiB of free disk space is required to start recording ({available} MiB available)." = ""
 # src/main.rs:1970
 "Auto-save failed: {e}" = ""
@@ -102,7 +102,7 @@
 "Choose rectangle, window, or full screen" = ""
 # src/editor_ui.rs:833
 "Choose the annotation color" = ""
-# src/config.rs:262
+# src/config.rs:269
 "Circle" = ""
 # src/overlay/toolbar.rs:54
 "Circle (C)" = ""
@@ -230,7 +230,7 @@
 "Expected a PNG image" = ""
 # src/editor_ui.rs:46
 "Extract text" = ""
-# src/config.rs:271
+# src/config.rs:278
 "Eyedropper" = ""
 # src/overlay/toolbar.rs:99
 "Eyedropper (I)" = ""
@@ -280,7 +280,7 @@
 "Hide private info" = ""
 # src/main.rs:3077
 "Hide private info failed: {e}" = ""
-# src/config.rs:266
+# src/config.rs:273
 "Highlight" = ""
 # src/overlay/toolbar.rs:74
 "Highlight (H)" = ""
@@ -332,7 +332,7 @@
 "Language" = ""
 # src/settings_ui.rs:924
 "Light" = ""
-# src/config.rs:264
+# src/config.rs:271
 "Line" = ""
 # src/overlay/toolbar.rs:64
 "Line (L)" = ""
@@ -362,7 +362,7 @@
 "Make the annotation smaller" = ""
 # src/editor_ui.rs:45
 "Measure" = ""
-# src/config.rs:272
+# src/config.rs:279
 "Measurement" = ""
 # src/overlay/toolbar.rs:104
 "Measurement (M)" = ""
@@ -442,7 +442,7 @@
 "Options" = ""
 # src/export.rs:524
 "PNG Image" = ""
-# src/config.rs:265
+# src/config.rs:272
 "Pencil" = ""
 # src/overlay/toolbar.rs:69
 "Pencil (P)" = ""
@@ -454,7 +454,7 @@
 "Pin image copied to clipboard" = ""
 # src/editor_ui.rs:47
 "Pin on screen" = ""
-# src/config.rs:269
+# src/config.rs:276
 "Pixelate" = ""
 # src/overlay/toolbar.rs:89
 "Pixelate (B)" = ""
@@ -514,7 +514,7 @@
 "Recording a voice note" = ""
 # src/tray.rs:205
 "Recording the screen" = ""
-# src/config.rs:261
+# src/config.rs:268
 "Rectangle" = ""
 # src/overlay/toolbar.rs:49
 "Rectangle (R)" = ""
@@ -532,7 +532,7 @@
 "Retry" = ""
 # src/upload_feedback.rs:76
 "Reusing the existing upload. No duplicate upload." = ""
-# src/config.rs:263
+# src/config.rs:270
 "Rounded Rect" = ""
 # src/overlay/toolbar.rs:59
 "Rounded Rect (O)" = ""
@@ -586,7 +586,7 @@
 "Select" = ""
 # src/editor_ui.rs:484
 "Select an annotation · Drag to move · Corners resize" = ""
-# src/config.rs:259
+# src/config.rs:266
 "Select annotations" = ""
 # src/overlay/toolbar.rs:39
 "Select annotations (V)" = ""
@@ -616,9 +616,9 @@
 "Snipping Tool UL could not capture the screen" = ""
 # src/main.rs:1841
 "Snipping Tool UL — History" = ""
-# src/config.rs:533
+# src/config.rs:540
 "Some settings were invalid and were reset: {keys}" = ""
-# src/config.rs:267
+# src/config.rs:274
 "Spotlight" = ""
 # src/overlay/toolbar.rs:79
 "Spotlight (F)" = ""
@@ -628,7 +628,7 @@
 "Start on login" = ""
 # src/settings_ui.rs:934
 "Start with Windows" = ""
-# src/config.rs:270
+# src/config.rs:277
 "Step Marker" = ""
 # src/overlay/toolbar.rs:94
 "Step Marker (N)" = ""
@@ -648,7 +648,7 @@
 "Support on Ko-fi" = ""
 # src/launcher.rs:815
 "Temporary · Deletes automatically" = ""
-# src/config.rs:268
+# src/config.rs:275
 "Text" = ""
 # src/overlay/toolbar.rs:84
 "Text (T)" = ""

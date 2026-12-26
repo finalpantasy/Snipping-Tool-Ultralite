@@ -1,6 +1,6 @@
 # 60 FPS screen recording implementation status
 
-Updated: 2026-12-26
+Updated: 2026-12-27
 
 ## Current branch
 
@@ -23,6 +23,8 @@ Updated: 2026-12-26
 - Stop and app-quit paths request capture shutdown and wait for finalization. Video recording and voice-note recording are mutually exclusive.
 - Settings migration defaults old configs to 60 FPS and the new shortcut.
 - Disk safety: refuse to start below 2 GiB free; automatically stop and finalize below a 1 GiB reserve; report disk-monitor failures and stop safely.
+- Odd monitor dimensions are handled by cropping only the final row and/or column to an even H.264 4:2:0 frame size; the captured source dimensions remain checked for display-mode changes.
+- Hand-edited or stale recording FPS values are normalized to the supported 60 FPS default; the supported 30 FPS and 60 FPS choices round-trip unchanged.
 
 ## Local verification completed
 
@@ -32,6 +34,7 @@ Updated: 2026-12-26
 - cargo test --lib --locked: 119 passed, 0 failed, 3 ignored at the last completed run (before the latest bitrate and config migration tests were added).
 - cargo clippy --locked --all-targets: completed successfully; the repository emitted existing warnings. The current PR CI run must be treated as authoritative for the final revision.
 - The initial cargo test --all-targets baseline completed with 506 passed, 0 failed; that run preceded the current UI integration and is not a release acceptance result.
+- Latest targeted validation after odd-dimension and FPS-config hardening: cargo xtask check --json passed format, all 15 translation catalogs, changed-file lint, and 163 tests (0 failed, 4 ignored).
 - A later full cargo test --locked local attempt exceeded the PC's available memory during linking and was stopped by the tool session. It is not counted as a pass.
 - Local PC build jobs were limited to one or two to reduce memory pressure. No release build was run on the working PC after memory pressure was observed. The user prefers short, targeted capture checks rather than 30–60-minute sessions or an oversized testbench.
 
@@ -60,5 +63,6 @@ Updated: 2026-12-26
 - Fork-side draft validation PR: https://github.com/s66ql/Snipping-Tool-Ultralite/pull/1
 - Upstream contribution draft PR: https://github.com/finalpantasy/Snipping-Tool-Ultralite/pull/4
 - The upstream PR's first workflow run is blocked with action_required because the upstream maintainer must approve workflows from this fork. This cannot be approved by the fork author.
+- Fork CI for the previous source revision had successful Windows/headless and Linux jobs; its macOS job was cancelled, so the PR check rollup was not green. A new push is needed to validate the hardening changes.
 - The first fork-side CI run failed only the translation-catalog test; all new strings have now been translated, stale keys removed, and cargo xtask i18n reports 0 missing/0 stale. A new push is required to rerun hosted CI.
 - GitHub Actions workflows have now been enabled on the user's fork. A subsequent branch push will trigger fork-side CI; those results, not local-only checks, are the acceptance signal for this commit.

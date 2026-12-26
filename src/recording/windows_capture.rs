@@ -65,6 +65,7 @@ struct MonitorRecording {
     first_frame_at: Option<Instant>,
     width: u32,
     height: u32,
+    encoded: Vec<u8>,
     scratch: Vec<u8>,
 }
 
@@ -85,13 +86,48 @@ impl MonitorRecording {
     }
 }
 
+// Crop the far right column and/or bottom row to meet H.264 4:2:0 alignment.
+fn crop_odd_edges(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("Invalid capture dimensions")?;
+    if pixels.len() != expected || width < 2 || height < 2 {
+        return Err("Invalid BGRA frame dimensions".into());
+    }
+    let output_width = (width & !1) as usize;
+    let output_height = (height & !1) as usize;
+    let source_stride = width as usize * 4;
+    let output_stride = output_width * 4;
+    output.clear();
+    output.reserve(output_stride * output_height);
+    for row in 0..output_height {
+        let start = row * source_stride;
+        output.extend_from_slice(&pixels[start..start + output_stride]);
+    }
+    Ok(())
+}
 impl GraphicsCaptureApiHandler for MonitorRecording {
     type Flags = (PathBuf, u32, u32, u32);
     type Error = CaptureError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         let (path, fps, width, height) = ctx.flags;
-        let writer = H264Writer::create(&path, width, height, fps)
+        // H.264 4:2:0 encoders require even dimensions. Crop only the far
+        // right column / bottom row when a display reports an odd mode.
+        let encoded_width = width & !1;
+        let encoded_height = height & !1;
+        if encoded_width == 0 || encoded_height == 0 {
+            return Err(
+                std::io::Error::other("Primary monitor is too small for H.264 recording").into(),
+            );
+        }
+        let writer = H264Writer::create(&path, encoded_width, encoded_height, fps)
             .map(ThreadAffineWriter)
             .map_err(std::io::Error::other)?;
         Ok(Self {
@@ -99,6 +135,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             first_frame_at: None,
             width,
             height,
+            encoded: Vec::new(),
             scratch: Vec::new(),
         })
     }
@@ -122,6 +159,13 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         self.first_frame_at.get_or_insert_with(Instant::now);
         let buffer = frame.buffer()?;
         let pixels = buffer.as_nopadding_buffer(&mut self.scratch);
+        let pixels = if self.width % 2 == 0 && self.height % 2 == 0 {
+            pixels
+        } else {
+            crop_odd_edges(pixels, self.width, self.height, &mut self.encoded)
+                .map_err(std::io::Error::other)?;
+            self.encoded.as_slice()
+        };
         self.writer
             .as_mut()
             .ok_or_else(|| std::io::Error::other("Recording already stopped"))?
@@ -230,4 +274,26 @@ pub fn record_primary_monitor(
         stopped_for_low_disk,
         disk_check_failed,
     })
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    use super::crop_odd_edges;
+
+    #[test]
+    fn crops_only_the_odd_right_column_and_bottom_row() {
+        let source: Vec<u8> = (0..36).collect(); // 3x3 BGRA pixels
+        let mut output = Vec::new();
+        crop_odd_edges(&source, 3, 3, &mut output).unwrap();
+        assert_eq!(output.len(), 2 * 2 * 4);
+        assert_eq!(&output[..8], &source[..8]);
+        assert_eq!(&output[8..], &source[12..20]);
+    }
+
+    #[test]
+    fn rejects_malformed_or_too_small_frames() {
+        let mut output = Vec::new();
+        assert!(crop_odd_edges(&[0; 8], 3, 3, &mut output).is_err());
+        assert!(crop_odd_edges(&[0; 4], 1, 1, &mut output).is_err());
+    }
 }

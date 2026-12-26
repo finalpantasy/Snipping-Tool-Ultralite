@@ -38,6 +38,13 @@ fn d_video_fps() -> u32 {
     60
 }
 
+fn deserialize_video_fps<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u32::deserialize(deserializer)?;
+    Ok(if value == 30 { 30 } else { 60 })
+}
 macro_rules! key_default {
     ($fn_name:ident, $key:expr) => {
         fn $fn_name() -> String {
@@ -383,7 +390,7 @@ pub struct RecordingConfig {
     pub voice_hotkey: String,
     #[serde(default = "d_video_hotkey")]
     pub video_hotkey: String,
-    #[serde(default = "d_video_fps")]
+    #[serde(default = "d_video_fps", deserialize_with = "deserialize_video_fps")]
     pub video_fps: u32,
     #[serde(default = "default_true")]
     pub microphone: bool,
@@ -791,5 +798,23 @@ mod recording_config_tests {
             toml::from_str(&encoded).expect("deserialize recording settings");
         assert_eq!(decoded.video_fps, 30);
         assert_eq!(decoded.video_hotkey, "Ctrl+Alt+F9");
+    }
+
+    #[test]
+    fn unsupported_video_fps_values_normalize_to_60() {
+        for fps in [0, 24, 59, 61, 120] {
+            let input = format!("video_fps = {fps}");
+            let config: RecordingConfig = toml::from_str(&input).unwrap();
+            assert_eq!(config.video_fps, 60, "fps={fps}");
+        }
+    }
+
+    #[test]
+    fn supported_video_fps_values_are_preserved() {
+        for fps in [30, 60] {
+            let input = format!("video_fps = {fps}");
+            let config: RecordingConfig = toml::from_str(&input).unwrap();
+            assert_eq!(config.video_fps, fps);
+        }
     }
 }
