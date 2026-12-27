@@ -16,7 +16,7 @@ use windows_capture::window::Window;
 
 use super::gpu::GpuConverter;
 use super::mix::{self, TimedSource, SAMPLE_RATE};
-use super::timeline::{frames_for_hns, RecordingControl};
+use super::timeline::{frames_for_hns, recording_origin_hns, RecordingControl};
 use super::video::H264Writer;
 use super::voice::Sources;
 use super::wasapi::{Capture, Endpoint};
@@ -431,14 +431,18 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                     self.with_audio,
                     gpu.device(),
                 )?;
-                writer.write_surface_at(&surface, mapped_timestamp)?;
-                Ok::<_, String>((gpu, writer))
+                // The opened encoder is ready now. Hold the initial image at
+                // the shared start clock, rather than dating the recording
+                // back to the frame that triggered lengthy encoder setup.
+                let origin = recording_origin_hns(timestamp, self.clock.now_hns()?);
+                writer.write_surface_at(&surface, origin)?;
+                Ok::<_, String>((gpu, writer, origin))
             })();
             match gpu_result {
-                Ok((gpu, writer)) => {
+                Ok((gpu, writer, origin)) => {
                     self.gpu = Some(gpu);
                     self.writer = Some(SerializedWriter(writer));
-                    self.origin_hns = Some(timestamp);
+                    self.origin_hns = Some(origin);
                     self.capture_frames += 1;
                     self.control.mark_ready();
                     return Ok(());
@@ -460,7 +464,8 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                 self.with_audio,
             )
             .map_err(std::io::Error::other)?;
-            self.origin_hns = Some(timestamp);
+            // The first CPU sample establishes the same ready-time origin
+            // after the initial staging readback, just like the GPU route.
             self.writer = Some(SerializedWriter(writer));
         }
         let writer = self
@@ -498,10 +503,19 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             frame.buffer_crop(left, top, right, bottom)?
         };
         let pixels = buffer.as_nopadding_buffer(&mut self.scratch);
+        let mapped_timestamp = if self.origin_hns.is_none() {
+            recording_origin_hns(
+                timestamp,
+                self.clock.now_hns().map_err(std::io::Error::other)?,
+            )
+        } else {
+            mapped_timestamp
+        };
         writer
             .0
             .write_bgra_at(pixels, mapped_timestamp)
             .map_err(std::io::Error::other)?;
+        let _ = self.origin_hns.get_or_insert(mapped_timestamp);
         self.capture_frames += 1;
         self.control.mark_ready();
         Ok(())

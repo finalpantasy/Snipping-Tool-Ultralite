@@ -204,14 +204,6 @@ fn synthetic_window_live_60fps() {
         let capture = worker.join().map_err(|_| "WGC capture worker panicked")??;
         let (paused, resumed, active_paints) = animation?;
         assert!(paused && resumed, "Pause/Resume was not exercised");
-        let metadata = inspect_mp4(&path)?;
-        let decoded = read_decoded_frames(&path)?;
-        assert_eq!((metadata.fps_numerator, metadata.fps_denominator), (60, 1));
-        assert!(metadata.width >= 320 && metadata.height >= 180);
-        assert!(decoded.iter().any(|(_, _, luma)| *luma < 80));
-        assert!(decoded.iter().any(|(_, _, luma)| *luma > 180));
-        let (last, duration, _) = *decoded.last().ok_or("Live MP4 has no decoded frames")?;
-        assert!((last + duration - capture.active_duration_hns).abs() < 2_000_000);
         let seconds = capture.active_duration_hns as f64 / 10_000_000.0;
         let delivered = capture.capture_frames as f64 / seconds;
         let paint_rate = active_paints as f64 / seconds;
@@ -220,12 +212,24 @@ fn synthetic_window_live_60fps() {
         );
         eprintln!(
             "WGC: {} unique submitted frames, {:.2}s active, {:.2} FPS, {} rate-limited, GPU surfaces={}",
-            capture.capture_frames,
-            seconds,
-            delivered,
-            capture.rate_limited_frames,
-            capture.gpu_surfaces
+            capture.capture_frames, seconds, delivered, capture.rate_limited_frames, capture.gpu_surfaces
         );
+        let metadata = inspect_mp4(&path)?;
+        let decoded = read_decoded_frames(&path)?;
+        let reported = f64::from(metadata.fps_numerator) / f64::from(metadata.fps_denominator);
+        let decoded_rate = decoded.len() as f64 / seconds;
+        eprintln!(
+            "MP4: {} decoded frames, {decoded_rate:.2} FPS, media type rate {}/{} = {reported:.2} FPS",
+            decoded.len(), metadata.fps_numerator, metadata.fps_denominator
+        );
+        // A source reader may report the actual mean rate for a VFR stream,
+        // not the requested 60/1. Verify both real cadence and decode rate.
+        assert!(metadata.width >= 320 && metadata.height >= 180);
+        assert!(decoded.iter().any(|(_, _, luma)| *luma < 80));
+        assert!(decoded.iter().any(|(_, _, luma)| *luma > 180));
+        assert!(decoded.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let (last, duration, _) = *decoded.last().ok_or("Live MP4 has no decoded frames")?;
+        assert!((last + duration - capture.active_duration_hns).abs() < 2_000_000);
         // This is a real compositor test, not an assertion about MP4 metadata.
         // The release target is <1% missed frames at nominal 60 Hz.
         assert!(
@@ -241,6 +245,14 @@ fn synthetic_window_live_60fps() {
         assert!(
             delivered >= 59.4,
             "Real 60 FPS WGC target missed: {delivered:.2} FPS"
+        );
+        assert!(
+            (59.4..=60.6).contains(&decoded_rate),
+            "Decoded cadence outside 60 FPS tolerance: {decoded_rate:.2}"
+        );
+        assert!(
+            (59.4..=60.6).contains(&reported),
+            "Media type mean rate outside 60 FPS tolerance: {reported:.2}"
         );
         Ok::<(), String>(())
     })();

@@ -23,6 +23,12 @@ pub fn frames_for_hns(duration: i64) -> u64 {
     (u128::from(duration.max(0) as u64) * u128::from(SAMPLE_RATE) / 10_000_000) as u64
 }
 
+/// Start at the ready clock, not the older frame that triggered encoder setup.
+/// The initial image is retained; queued pre-start frames and audio are trimmed.
+pub fn recording_origin_hns(first_capture_hns: i64, ready_hns: i64) -> i64 {
+    first_capture_hns.max(ready_hns)
+}
+
 impl PauseTimeline {
     pub fn paused(&self) -> bool {
         self.spans.last().is_some_and(|span| span.end.is_none())
@@ -219,6 +225,30 @@ mod tests {
             timeline.video_timestamp(origin, origin + 70_000_000),
             Some(origin + 30_000_000)
         );
+    }
+
+    #[test]
+    fn encoder_startup_is_not_recorded_and_prestart_audio_is_trimmed() {
+        use super::super::mix::{mix_timed_frames, TimedSource};
+        let first = 10_000_000;
+        let ready = first + 3_000_000; // 300 ms encoder initialization
+        let origin = recording_origin_hns(first, ready);
+        assert_eq!(origin, ready);
+        assert_eq!(recording_origin_hns(ready, first), ready);
+        let timeline = PauseTimeline::default();
+        assert_eq!(timeline.video_timestamp(origin, first), None);
+        assert_eq!(timeline.video_timestamp(origin, ready), Some(ready));
+        assert_eq!(
+            timeline.active_duration(origin, ready + 100_000_000),
+            100_000_000
+        );
+        let mut source = TimedSource::default();
+        let mut samples = vec![0.9; 14_400]; // audio before Ready must be trimmed
+        samples.extend([0.2; 48]);
+        source.push(first as u64, samples);
+        let mut pcm = Vec::new();
+        mix_timed_frames(&mut [&mut source], origin as u64, 0, 48, &mut pcm);
+        assert_eq!(pcm, vec![(0.2f32 * i16::MAX as f32).round() as i16; 48]);
     }
 
     #[test]
