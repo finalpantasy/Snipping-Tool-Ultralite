@@ -25,10 +25,10 @@ impl SyntheticWindow {
     fn new() -> Result<Self, String> {
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WINDOW_EX_STYLE(0),
                 w!("STATIC"),
                 w!("Snipping Tool synthetic recording fixture"),
-                WS_POPUP | WS_VISIBLE,
+                WS_POPUP,
                 30,
                 30,
                 640,
@@ -40,6 +40,9 @@ impl SyntheticWindow {
             )
         }
         .map_err(|e| e.to_string())?;
+        // Windows 11 22621 rejects WGC CreateForWindow on the special
+        // no-activate/topmost styles. Show a normal window without activating it.
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         let dark = unsafe { CreateSolidBrush(COLORREF(0x00202020)) };
         let light = unsafe { CreateSolidBrush(COLORREF(0x00E0E0E0)) };
         let result = Self { hwnd, dark, light };
