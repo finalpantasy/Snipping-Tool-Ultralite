@@ -5,7 +5,8 @@
 use super::m4a::AudioStream;
 use super::mix::SAMPLE_RATE;
 use std::path::Path;
-use windows::core::HSTRING;
+use windows::core::{Interface, HSTRING};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 
 const HNS_PER_SECOND: i64 = 10_000_000;
@@ -45,6 +46,53 @@ fn frame_slot(timestamp: i64, fps: u32) -> u128 {
     (timestamp.max(0) as u128 + tolerance as u128) * u128::from(fps) / HNS_PER_SECOND as u128
 }
 
+fn set_nv12_color(ty: &IMFMediaType) -> Result<(), String> {
+    let fail = |e: windows::core::Error| format!("NV12 color metadata setup failed: {e}");
+    unsafe {
+        ty.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)
+            .map_err(fail)?;
+        ty.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)
+            .map_err(fail)?;
+        ty.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)
+            .map_err(fail)?;
+        ty.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)
+            .map_err(fail)?;
+    }
+    Ok(())
+}
+
+/// Check the actual sink-writer transform, not merely the requested encoder
+/// preference. Some vendors omit this attribute, so absence means unknown.
+fn hardware_encoder_reported(writer: &IMFSinkWriter, stream: u32) -> bool {
+    let Ok(extended) = writer.cast::<IMFSinkWriterEx>() else {
+        return false;
+    };
+    for index in 0..16 {
+        let mut category = windows::core::GUID::zeroed();
+        let mut transform = None;
+        if unsafe {
+            extended.GetTransformForStream(stream, index, Some(&mut category), &mut transform)
+        }
+        .is_err()
+        {
+            break;
+        }
+        if category != MFT_CATEGORY_VIDEO_ENCODER {
+            continue;
+        }
+        if let Some(transform) = transform {
+            if let Ok(attributes) = unsafe { transform.GetAttributes() } {
+                if unsafe { attributes.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute) }
+                    .is_ok_and(|length| length > 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Writes a timestamped H.264 MP4. The last sample is held until the next
 /// timestamp so its duration, including the final quiet interval, is correct.
 pub struct H264Writer {
@@ -59,6 +107,7 @@ pub struct H264Writer {
     last_timestamp: Option<i64>,
     pending: Option<IMFSample>,
     audio: Option<AudioStream>,
+    device_manager: Option<IMFDXGIDeviceManager>,
     _platform: Platform,
 }
 
@@ -75,6 +124,28 @@ impl H264Writer {
         height: u32,
         fps: u32,
         with_audio: bool,
+    ) -> Result<Self, String> {
+        Self::create_inner(path, width, height, fps, with_audio, None)
+    }
+
+    pub(crate) fn create_gpu(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        with_audio: bool,
+        device: &ID3D11Device,
+    ) -> Result<Self, String> {
+        Self::create_inner(path, width, height, fps, with_audio, Some(device))
+    }
+
+    fn create_inner(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        with_audio: bool,
+        device: Option<&ID3D11Device>,
     ) -> Result<Self, String> {
         if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err("Video dimensions must be positive even numbers".into());
@@ -93,20 +164,37 @@ impl H264Writer {
         let platform = Platform::start()?;
         let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
         let mut attributes = None;
-        unsafe { MFCreateAttributes(&mut attributes, 2) }
+        unsafe { MFCreateAttributes(&mut attributes, 3) }
             .map_err(|e| fail("Recording setup failed", e))?;
         let attributes = attributes.ok_or("Recording setup failed")?;
         unsafe {
             attributes
                 .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
                 .map_err(|e| fail("MP4 setup failed", e))?;
-            attributes
-                .SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
-                .map_err(|e| fail("Encoder setup failed", e))?;
+            // Leave sink-writer backpressure enabled so slow encoders cannot
+            // accumulate an unlimited queue of full-size video surfaces.
             attributes
                 .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
                 .map_err(|e| fail("Hardware encoder setup failed", e))?;
         }
+        let device_manager = if let Some(device) = device {
+            let mut token = 0;
+            let mut manager = None;
+            unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager) }
+                .map_err(|e| fail("DXGI manager setup failed", e))?;
+            let manager = manager.ok_or("DXGI device manager is missing")?;
+            unsafe {
+                manager
+                    .ResetDevice(device, token)
+                    .map_err(|e| fail("DXGI device setup failed", e))?;
+                attributes
+                    .SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &manager)
+                    .map_err(|e| fail("DXGI sink setup failed", e))?;
+            }
+            Some(manager)
+        } else {
+            None
+        };
         let writer = unsafe {
             MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
         }
@@ -136,6 +224,9 @@ impl H264Writer {
                 .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                 .map_err(|e| fail("H.264 setup failed", e))?;
         }
+        if device_manager.is_some() {
+            set_nv12_color(&output)?;
+        }
         let stream = unsafe { writer.AddStream(&output) }
             .map_err(|e| fail("H.264 stream setup failed", e))?;
 
@@ -145,8 +236,13 @@ impl H264Writer {
             input
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                 .map_err(|e| fail("Frame input setup failed", e))?;
+            let subtype = if device_manager.is_some() {
+                &MFVideoFormat_NV12
+            } else {
+                &MFVideoFormat_RGB32
+            };
             input
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                .SetGUID(&MF_MT_SUBTYPE, subtype)
                 .map_err(|e| fail("Frame input setup failed", e))?;
             input
                 .SetUINT64(&MF_MT_FRAME_SIZE, packed_pair(width, height))
@@ -160,9 +256,18 @@ impl H264Writer {
             input
                 .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                 .map_err(|e| fail("Frame input setup failed", e))?;
+            let stride = if device_manager.is_some() {
+                width
+            } else {
+                width * 4
+            };
             input
-                .SetUINT32(&MF_MT_DEFAULT_STRIDE, width * 4)
+                .SetUINT32(&MF_MT_DEFAULT_STRIDE, stride)
                 .map_err(|e| fail("Frame input setup failed", e))?;
+            if device_manager.is_some() {
+                // Match the D3D11 video processor's BT.709 studio-range NV12.
+                set_nv12_color(&input)?;
+            }
         }
         unsafe { writer.SetInputMediaType(stream, &input, None) }
             .map_err(|e| fail("No compatible H.264 encoder is available", e))?;
@@ -172,6 +277,15 @@ impl H264Writer {
             None
         };
         unsafe { writer.BeginWriting() }.map_err(|e| fail("Cannot start MP4 recording", e))?;
+        tracing::info!(
+            "Recording input: {}; hardware encoder reported: {}",
+            if device_manager.is_some() {
+                "D3D11 NV12 surface"
+            } else {
+                "CPU RGB32 buffer"
+            },
+            hardware_encoder_reported(&writer, stream)
+        );
         Ok(Self {
             writer,
             stream,
@@ -184,6 +298,7 @@ impl H264Writer {
             last_timestamp: None,
             pending: None,
             audio,
+            device_manager,
             _platform: platform,
         })
     }
@@ -206,6 +321,9 @@ impl H264Writer {
 
     /// Submit one BGRA frame at its Windows Graphics Capture timestamp.
     pub fn write_bgra_at(&mut self, pixels: &[u8], capture_time_hns: i64) -> Result<(), String> {
+        if self.device_manager.is_some() {
+            return Err("This MP4 writer requires a D3D11 NV12 surface".into());
+        }
         let expected = (self.width as usize)
             .checked_mul(self.height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -219,11 +337,6 @@ impl H264Writer {
         if !self.should_read_frame(capture_time_hns)? {
             return Ok(());
         }
-        let origin = *self.first_timestamp.get_or_insert(capture_time_hns);
-        let timestamp = capture_time_hns.saturating_sub(origin);
-        if let Some(last) = self.last_timestamp {
-            self.flush_pending(timestamp - last)?;
-        }
         let buffer = unsafe { MFCreateMemoryBuffer(pixels.len() as u32) }
             .map_err(|e| format!("Cannot allocate video frame: {e}"))?;
         let mut ptr = std::ptr::null_mut();
@@ -234,11 +347,45 @@ impl H264Writer {
         unsafe { buffer.Unlock() }.map_err(|e| format!("Cannot unlock video frame: {e}"))?;
         unsafe { buffer.SetCurrentLength(pixels.len() as u32) }
             .map_err(|e| format!("Cannot submit video frame: {e}"))?;
+        self.write_buffer_at(&buffer, capture_time_hns)
+    }
+
+    pub(crate) fn write_surface_at(
+        &mut self,
+        surface: &ID3D11Texture2D,
+        capture_time_hns: i64,
+    ) -> Result<(), String> {
+        if self.device_manager.is_none() {
+            return Err("This MP4 writer requires a BGRA buffer".into());
+        }
+        if !self.should_read_frame(capture_time_hns)? {
+            return Ok(());
+        }
+        let buffer =
+            unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, surface, 0, false) }
+                .map_err(|e| format!("Cannot attach NV12 texture: {e}"))?;
+        let length = unsafe { buffer.GetMaxLength() }
+            .map_err(|e| format!("Cannot get NV12 texture size: {e}"))?;
+        unsafe { buffer.SetCurrentLength(length) }
+            .map_err(|e| format!("Cannot set NV12 sample size: {e}"))?;
+        self.write_buffer_at(&buffer, capture_time_hns)
+    }
+
+    fn write_buffer_at(
+        &mut self,
+        buffer: &IMFMediaBuffer,
+        capture_time_hns: i64,
+    ) -> Result<(), String> {
+        let origin = *self.first_timestamp.get_or_insert(capture_time_hns);
+        let timestamp = capture_time_hns.saturating_sub(origin);
+        if let Some(last) = self.last_timestamp {
+            self.flush_pending(timestamp - last)?;
+        }
         let sample =
             unsafe { MFCreateSample() }.map_err(|e| format!("Cannot create video sample: {e}"))?;
         unsafe {
             sample
-                .AddBuffer(&buffer)
+                .AddBuffer(buffer)
                 .map_err(|e| format!("Cannot attach video frame: {e}"))?;
             sample
                 .SetSampleTime(timestamp)
@@ -263,6 +410,13 @@ impl H264Writer {
         };
         if capture_time_hns.saturating_sub(origin).saturating_sub(last) < HNS_PER_SECOND {
             return Ok(());
+        }
+        if self.device_manager.is_some() {
+            // The surface is immutable and stays alive through both sample
+            // references. No GPU readback just to repeat a held frame.
+            let buffer = unsafe { pending.GetBufferByIndex(0) }
+                .map_err(|e| format!("Cannot retain held NV12 surface: {e}"))?;
+            return self.write_buffer_at(&buffer, capture_time_hns);
         }
         let buffer = unsafe { pending.ConvertToContiguousBuffer() }
             .map_err(|e| format!("Cannot read held video frame: {e}"))?;
@@ -404,7 +558,7 @@ pub fn inspect_mp4(path: &Path) -> Result<VideoMetadata, String> {
     Ok(metadata)
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -482,7 +636,7 @@ mod tests {
 
     /// Decode NV12 frames and return presentation timestamps, sample
     /// durations, and luma. The fixtures are flat, so one pixel is sufficient.
-    fn read_decoded_frames(path: &Path) -> Result<Vec<(i64, i64, u8)>, String> {
+    pub(crate) fn read_decoded_frames(path: &Path) -> Result<Vec<(i64, i64, u8)>, String> {
         let _platform = Platform::start()?;
         let fail = |e: windows::core::Error| format!("Cannot decode MP4: {e}");
         let reader = unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None) }

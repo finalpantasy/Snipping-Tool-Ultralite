@@ -65,6 +65,9 @@ strip = "debuginfo"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-capture = "2.0.1"
+# COM interface borrowing across the capture crate's windows-rs 0.62 ABI and
+# this application's existing 0.58 Media Foundation bindings.
+windows-core-capture = { package = "windows-core", version = "0.62.2" }
 windows = { version = "0.58", features = [
     "Foundation",
     "Foundation_Collections",
@@ -77,6 +80,9 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",

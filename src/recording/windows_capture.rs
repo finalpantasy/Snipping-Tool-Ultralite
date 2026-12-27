@@ -14,6 +14,7 @@ use windows_capture::settings::{
 };
 use windows_capture::window::Window;
 
+use super::gpu::GpuConverter;
 use super::mix::{self, TimedSource, SAMPLE_RATE};
 use super::timeline::{frames_for_hns, RecordingControl};
 use super::video::H264Writer;
@@ -248,6 +249,7 @@ fn free_space_bytes(path: &Path) -> Result<u64, String> {
 
 struct MonitorRecording {
     writer: Option<SerializedWriter>,
+    gpu: Option<GpuConverter>,
     origin_hns: Option<i64>,
     closed_hns: Option<i64>,
     clock: QpcClock,
@@ -348,6 +350,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         }
         Ok(Self {
             writer: None,
+            gpu: None,
             origin_hns: None,
             closed_hns: None,
             clock,
@@ -405,10 +408,43 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             {
                 return Err(std::io::Error::other("Capture and audio clocks do not agree").into());
             }
-            geometry
+            let bounds = geometry
                 .crop
                 .even_bounds(width, height)
                 .map_err(std::io::Error::other)?;
+            // Try the GPU texture path before submitting any CPU frames.
+            // Once a stream is opened, its media type cannot change midfile.
+            let gpu_result = (|| {
+                let gpu = GpuConverter::from_frame(frame, bounds, self.fps)?;
+                let surface = gpu.convert(frame)?;
+                let mut writer = H264Writer::create_gpu(
+                    &self.path,
+                    geometry.crop.width & !1,
+                    geometry.crop.height & !1,
+                    self.fps,
+                    self.with_audio,
+                    gpu.device(),
+                )?;
+                writer.write_surface_at(&surface, mapped_timestamp)?;
+                Ok::<_, String>((gpu, writer))
+            })();
+            match gpu_result {
+                Ok((gpu, writer)) => {
+                    self.gpu = Some(gpu);
+                    self.writer = Some(SerializedWriter(writer));
+                    self.origin_hns = Some(timestamp);
+                    self.control.mark_ready();
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!("GPU recording setup unavailable, using BGRA fallback: {error}");
+                    // Only the private unfinished file may have been created
+                    // by the failed writer. Its COM objects have been dropped.
+                    if self.path.exists() {
+                        std::fs::remove_file(&self.path)?;
+                    }
+                }
+            }
             let writer = H264Writer::create_with_audio(
                 &self.path,
                 geometry.crop.width & !1,
@@ -431,6 +467,15 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             .should_read_frame(mapped_timestamp)
             .map_err(std::io::Error::other)?
         {
+            return Ok(());
+        }
+        if let Some(gpu) = &self.gpu {
+            let surface = gpu.convert(frame).map_err(std::io::Error::other)?;
+            writer
+                .0
+                .write_surface_at(&surface, mapped_timestamp)
+                .map_err(std::io::Error::other)?;
+            self.control.mark_ready();
             return Ok(());
         }
         let (left, top, right, bottom) = geometry
@@ -689,9 +734,8 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     let started = Instant::now();
     while !control.stopped() && !capture.is_finished() {
         if !control.ready() && started.elapsed() >= Duration::from_secs(10) {
-            failure = Some(
-                "Windows did not deliver the first recording frame within 10 seconds".into(),
-            );
+            failure =
+                Some("Windows did not deliver the first recording frame within 10 seconds".into());
             control.request_stop();
             break;
         }

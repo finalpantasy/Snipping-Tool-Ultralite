@@ -41,6 +41,8 @@ pub fn new_voice_note_path(dir: &std::path::Path) -> PathBuf {
 }
 
 #[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
 pub mod video;
 /// Outcome metadata for a finalized video capture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,7 +65,7 @@ pub fn new_video_path(dir: &std::path::Path) -> PathBuf {
     let mut path = dir.join(&base);
     let stem = base.trim_end_matches(".mp4").to_string();
     let mut n = 2;
-    while path.exists() {
+    while path.exists() || path.with_extension("partial.mp4").exists() {
         path = dir.join(format!("{stem} ({n}).mp4"));
         n += 1;
     }
