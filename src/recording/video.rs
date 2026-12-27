@@ -2,6 +2,8 @@
 //!
 //! Frames are tightly packed BGRA/RGB32. Source capture timestamps are preserved.
 //! Variable frame durations keep desktop-idle gaps from speeding up playback.
+use super::m4a::AudioStream;
+use super::mix::SAMPLE_RATE;
 use std::path::Path;
 use windows::core::HSTRING;
 use windows::Win32::Media::MediaFoundation::*;
@@ -56,11 +58,24 @@ pub struct H264Writer {
     first_timestamp: Option<i64>,
     last_timestamp: Option<i64>,
     pending: Option<IMFSample>,
+    audio: Option<AudioStream>,
     _platform: Platform,
 }
 
 impl H264Writer {
     pub fn create(path: &Path, width: u32, height: u32, fps: u32) -> Result<Self, String> {
+        Self::create_with_audio(path, width, height, fps, false)
+    }
+
+    /// Create an H.264 MP4, optionally with a mono 48 kHz AAC audio track.
+    /// Video and PCM timestamps start at zero on the same sink writer.
+    pub fn create_with_audio(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        with_audio: bool,
+    ) -> Result<Self, String> {
         if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err("Video dimensions must be positive even numbers".into());
         }
@@ -151,6 +166,11 @@ impl H264Writer {
         }
         unsafe { writer.SetInputMediaType(stream, &input, None) }
             .map_err(|e| fail("No compatible H.264 encoder is available", e))?;
+        let audio = if with_audio {
+            Some(AudioStream::add(&writer, SAMPLE_RATE, 1)?)
+        } else {
+            None
+        };
         unsafe { writer.BeginWriting() }.map_err(|e| fail("Cannot start MP4 recording", e))?;
         Ok(Self {
             writer,
@@ -163,6 +183,7 @@ impl H264Writer {
             first_timestamp: None,
             last_timestamp: None,
             pending: None,
+            audio,
             _platform: platform,
         })
     }
@@ -215,6 +236,17 @@ impl H264Writer {
         self.last_timestamp = Some(timestamp);
         self.frames += 1;
         Ok(())
+    }
+
+    /// Append mono 48 kHz PCM to the MP4's audio track. The sample count
+    /// determines the audio timestamps; the caller supplies silence for gaps.
+    pub fn write_audio(&mut self, pcm: &[i16]) -> Result<(), String> {
+        let audio = self.audio.as_mut().ok_or("This MP4 has no audio track")?;
+        audio.write(&self.writer, pcm)
+    }
+
+    pub fn audio_seconds_written(&self) -> Option<f64> {
+        self.audio.as_ref().map(AudioStream::seconds_written)
     }
 
     /// Constant-cadence helper for deterministic synthetic writer tests.
@@ -395,6 +427,125 @@ mod tests {
         result.unwrap();
     }
 
+    /// Decode NV12 frames and return presentation timestamps plus a luma
+    /// sample. The fixture is flat gray, so the first pixel is sufficient.
+    fn read_decoded_frames(path: &Path) -> Result<Vec<(i64, u8)>, String> {
+        let _platform = Platform::start()?;
+        let fail = |e: windows::core::Error| format!("Cannot decode MP4: {e}");
+        let reader = unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None) }
+            .map_err(fail)?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let ty = unsafe { MFCreateMediaType() }.map_err(fail)?;
+        unsafe {
+            ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(fail)?;
+            ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
+                .map_err(fail)?;
+            reader
+                .SetCurrentMediaType(stream, None, &ty)
+                .map_err(fail)?;
+        }
+        let mut frames = Vec::new();
+        loop {
+            let mut flags = 0u32;
+            let mut timestamp = 0i64;
+            let mut sample = None;
+            unsafe {
+                reader.ReadSample(
+                    stream,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut timestamp),
+                    Some(&mut sample),
+                )
+            }
+            .map_err(fail)?;
+            if let Some(sample) = sample {
+                let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(fail)?;
+                let mut ptr = std::ptr::null_mut();
+                let mut length = 0u32;
+                unsafe { buffer.Lock(&mut ptr, None, Some(&mut length)) }.map_err(fail)?;
+                let luma = if length > 0 && !ptr.is_null() {
+                    // SAFETY: the locked NV12 buffer contains at least one byte.
+                    Some(unsafe { *ptr })
+                } else {
+                    None
+                };
+                unsafe { buffer.Unlock() }.map_err(fail)?;
+                frames.push((timestamp, luma.ok_or("Decoded video frame is empty")?));
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                break;
+            }
+        }
+        Ok(frames)
+    }
+
+    #[test]
+    fn muxed_mp4_decodes_video_and_aac_with_aligned_synthetic_signal() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let path =
+            std::env::temp_dir().join(format!("stul-video-audio-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = (|| {
+            let mut writer = H264Writer::create_with_audio(&path, 64, 64, 60, true)?;
+            let mut frame = vec![0u8; 64 * 64 * 4];
+            let mut pcm = [0i16; 800]; // 48 kHz / 60 FPS
+            for n in 0..60 {
+                // Start a 100 ms visual flash and test tone together at 0.5 s.
+                let signal = (30..36).contains(&n);
+                let shade = if signal { 255 } else { 0 };
+                for px in frame.as_chunks_mut::<4>().0 {
+                    px.copy_from_slice(&[shade, shade, shade, 255]);
+                }
+                for (i, sample) in pcm.iter_mut().enumerate() {
+                    *sample = if signal {
+                        if i % 48 < 24 {
+                            12_000
+                        } else {
+                            -12_000
+                        }
+                    } else {
+                        0
+                    };
+                }
+                writer.write_bgra(&frame)?;
+                writer.write_audio(&pcm)?;
+            }
+            assert_eq!(writer.audio_seconds_written(), Some(1.0));
+            writer.finish()?;
+
+            let video = read_decoded_frames(&path)?;
+            assert_eq!(video.len(), 60);
+            let flash_time = video
+                .iter()
+                .find(|(_, luma)| *luma > 180)
+                .ok_or("Decoded flash is missing")?
+                .0 as f64
+                / HNS_PER_SECOND as f64;
+            assert!((flash_time - 0.5).abs() < 0.05);
+            let (rate, channels, samples) = super::super::m4a::decode_pcm(&path)?;
+            assert_eq!((rate, channels), (SAMPLE_RATE, 1));
+            let seconds = samples.len() as f64 / f64::from(rate);
+            assert!((seconds - 1.0).abs() < 0.1, "decoded audio: {seconds}s");
+            let pulse = samples
+                .iter()
+                .position(|sample| sample.unsigned_abs() > 3000)
+                .ok_or("Decoded audio pulse is missing")?;
+            let pulse_time = pulse as f64 / f64::from(rate);
+            assert!(
+                (pulse_time - flash_time).abs() < 0.05,
+                "synthetic A/V offset: {} ms",
+                (pulse_time - flash_time) * 1000.0
+            );
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        unsafe { CoUninitialize() };
+        result.unwrap();
+    }
+
     #[test]
     fn writes_a_finalized_60fps_mp4() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
@@ -411,6 +562,8 @@ mod tests {
                 writer.write_bgra(&frame)?;
             }
             assert_eq!(writer.frames_written(), 60);
+            assert_eq!(writer.audio_seconds_written(), None);
+            assert!(writer.write_audio(&[0]).is_err());
             assert!((writer.duration_seconds() - 1.0).abs() < 0.0001);
             writer.finish()?;
             let metadata = inspect_mp4(&path)?;

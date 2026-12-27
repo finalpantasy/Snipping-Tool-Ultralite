@@ -29,10 +29,7 @@ impl Drop for Platform {
 /// calling thread.
 pub struct AacWriter {
     writer: IMFSinkWriter,
-    stream: u32,
-    sample_rate: u32,
-    channels: u32,
-    written_frames: u64,
+    audio: AudioStream,
     // Declared last: shut Media Foundation down after the writer is released.
     _platform: Platform,
 }
@@ -74,6 +71,56 @@ impl AacWriter {
             MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
         }
         .map_err(|e| fail("Cannot create the recording file", e))?;
+        let audio = AudioStream::add(&writer, sample_rate, channels)?;
+        unsafe { writer.BeginWriting() }.map_err(|e| fail("Cannot start recording", e))?;
+        Ok(Self {
+            writer,
+            audio,
+            _platform: platform,
+        })
+    }
+
+    /// Interleaved 16-bit samples; any whole number of frames.
+    pub fn write(&mut self, samples: &[i16]) -> Result<(), String> {
+        self.audio.write(&self.writer, samples)
+    }
+
+    pub fn seconds_written(&self) -> f64 {
+        self.audio.seconds_written()
+    }
+
+    /// Flush the encoder and write the file's index. Without this the file
+    /// does not play.
+    pub fn finish(self) -> Result<(), String> {
+        unsafe { self.writer.Finalize() }
+            .map_err(|e| format!("Failed to finish the recording: {e}"))
+    }
+}
+
+/// An AAC stream attached to an existing Media Foundation sink writer.
+/// Both audio-only notes and H.264 + AAC MP4s use this same PCM clock and
+/// encoder setup. Add the stream before BeginWriting, then write PCM on the
+/// same initialized COM apartment as the owning sink writer.
+pub(super) struct AudioStream {
+    stream: u32,
+    sample_rate: u32,
+    channels: u32,
+    written_frames: u64,
+}
+
+impl AudioStream {
+    pub(super) fn add(
+        writer: &IMFSinkWriter,
+        sample_rate: u32,
+        channels: u32,
+    ) -> Result<Self, String> {
+        if sample_rate == 0 || !(1..=2).contains(&channels) {
+            return Err("Invalid recording audio format".into());
+        }
+        let pcm_bytes_per_second = sample_rate
+            .checked_mul(2 * channels)
+            .ok_or("Invalid recording audio sample rate")?;
+        let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
         let output = audio_type(&MFAudioFormat_AAC, sample_rate, channels)
             .and_then(|t| unsafe {
                 t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AAC_BYTES_PER_SECOND)?;
@@ -85,53 +132,56 @@ impl AacWriter {
         let input = audio_type(&MFAudioFormat_PCM, sample_rate, channels)
             .and_then(|t| unsafe {
                 t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 2 * channels)?;
-                t.SetUINT32(
-                    &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                    2 * channels * sample_rate,
-                )?;
+                t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, pcm_bytes_per_second)?;
                 Ok(t)
             })
             .map_err(|e| fail("PCM setup failed", e))?;
         unsafe { writer.SetInputMediaType(stream, &input, None) }
             .map_err(|e| fail("This PC has no AAC encoder", e))?;
-        unsafe { writer.BeginWriting() }.map_err(|e| fail("Cannot start recording", e))?;
         Ok(Self {
-            writer,
             stream,
             sample_rate,
             channels,
             written_frames: 0,
-            _platform: platform,
         })
     }
 
-    /// Interleaved 16-bit samples; any length.
-    pub fn write(&mut self, samples: &[i16]) -> Result<(), String> {
+    pub(super) fn write(&mut self, writer: &IMFSinkWriter, samples: &[i16]) -> Result<(), String> {
         if samples.is_empty() {
             return Ok(());
         }
+        if samples.len() % self.channels as usize != 0 {
+            return Err("PCM buffer contains an incomplete audio frame".into());
+        }
         let frames = (samples.len() / self.channels as usize) as u64;
-        let bytes = std::mem::size_of_val(samples);
+        let bytes = u32::try_from(std::mem::size_of_val(samples))
+            .map_err(|_| "PCM buffer is too large")?;
+        let next_frames = self
+            .written_frames
+            .checked_add(frames)
+            .ok_or("Audio sample clock overflow")?;
         let result = (|| -> windows::core::Result<()> {
-            let buffer = unsafe { MFCreateMemoryBuffer(bytes as u32) }?;
+            let buffer = unsafe { MFCreateMemoryBuffer(bytes) }?;
             let mut ptr = std::ptr::null_mut();
             unsafe { buffer.Lock(&mut ptr, None, None) }?;
-            // SAFETY: the buffer holds at least `bytes` bytes while locked.
-            unsafe { std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), ptr, bytes) };
+            // SAFETY: the buffer holds at least bytes readable/writable bytes while locked.
+            unsafe {
+                std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), ptr, bytes as usize)
+            };
             unsafe { buffer.Unlock() }?;
-            unsafe { buffer.SetCurrentLength(bytes as u32) }?;
+            unsafe { buffer.SetCurrentLength(bytes) }?;
             let sample = unsafe { MFCreateSample() }?;
             unsafe {
                 sample.AddBuffer(&buffer)?;
                 sample.SetSampleTime(self.time_of(self.written_frames))?;
                 sample.SetSampleDuration(
-                    self.time_of(self.written_frames + frames) - self.time_of(self.written_frames),
+                    self.time_of(next_frames) - self.time_of(self.written_frames),
                 )?;
-                self.writer.WriteSample(self.stream, &sample)
+                writer.WriteSample(self.stream, &sample)
             }
         })();
         result.map_err(|e| format!("Failed to write audio: {e}"))?;
-        self.written_frames += frames;
+        self.written_frames = next_frames;
         Ok(())
     }
 
@@ -139,15 +189,8 @@ impl AacWriter {
         (frames as i128 * HNS_PER_SECOND as i128 / self.sample_rate as i128) as i64
     }
 
-    pub fn seconds_written(&self) -> f64 {
+    pub(super) fn seconds_written(&self) -> f64 {
         self.written_frames as f64 / self.sample_rate as f64
-    }
-
-    /// Flush the encoder and write the file's index. Without this the file
-    /// does not play.
-    pub fn finish(self) -> Result<(), String> {
-        unsafe { self.writer.Finalize() }
-            .map_err(|e| format!("Failed to finish the recording: {e}"))
     }
 }
 
