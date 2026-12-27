@@ -188,6 +188,22 @@ impl H264Writer {
         })
     }
 
+    /// Check cadence before mapping a capture texture. Skipped frames are
+    /// counted here; the accepted frame is still committed by write_bgra_at.
+    pub fn should_read_frame(&mut self, capture_time_hns: i64) -> Result<bool, String> {
+        if capture_time_hns < 0 {
+            return Err("Capture timestamp cannot be negative".into());
+        }
+        if let (Some(origin), Some(last)) = (self.first_timestamp, self.last_timestamp) {
+            let timestamp = capture_time_hns.saturating_sub(origin);
+            if timestamp <= last || frame_slot(timestamp, self.fps) <= frame_slot(last, self.fps) {
+                self.dropped_frames += 1;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Submit one BGRA frame at its Windows Graphics Capture timestamp.
     pub fn write_bgra_at(&mut self, pixels: &[u8], capture_time_hns: i64) -> Result<(), String> {
         let expected = (self.width as usize)
@@ -200,16 +216,12 @@ impl H264Writer {
                 pixels.len()
             ));
         }
-        if capture_time_hns < 0 {
-            return Err("Capture timestamp cannot be negative".into());
+        if !self.should_read_frame(capture_time_hns)? {
+            return Ok(());
         }
         let origin = *self.first_timestamp.get_or_insert(capture_time_hns);
         let timestamp = capture_time_hns.saturating_sub(origin);
         if let Some(last) = self.last_timestamp {
-            if timestamp <= last || frame_slot(timestamp, self.fps) <= frame_slot(last, self.fps) {
-                self.dropped_frames += 1;
-                return Ok(());
-            }
             self.flush_pending(timestamp - last)?;
         }
         let buffer = unsafe { MFCreateMemoryBuffer(pixels.len() as u32) }
@@ -386,7 +398,9 @@ mod tests {
             let mut writer = H264Writer::create(&path, 64, 64, 60)?;
             let frame = vec![128u8; 64 * 64 * 4];
             writer.write_bgra_at(&frame, 1_000_000)?;
-            writer.write_bgra_at(&frame, 1_100_000)?;
+            // Rejected capture frames can skip pixel readback altogether.
+            assert!(!writer.should_read_frame(1_100_000)?);
+            assert!(writer.should_read_frame(1_166_666)?);
             writer.write_bgra_at(&frame, 1_166_666)?;
             writer.write_bgra_at(&frame, 1_666_666)?;
             assert_eq!(writer.frames_written(), 3);

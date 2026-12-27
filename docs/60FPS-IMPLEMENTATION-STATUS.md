@@ -84,3 +84,9 @@ Updated: 2026-12-27
 - The first picker run failed the Windows format-only step; the exact rustfmt corrections from [run 52043543753](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52043543753) were applied before retrying compilation.
 - The Media Foundation AAC stream setup and sample-count timestamp writer are shared between voice notes and the optional H.264/AAC MP4 sink writer. The capture path remains video-only until opt-in source controls and live WASAPI clock integration are implemented and validated.
 - A deterministic headless MP4 fixture now writes a simultaneous video flash and audio pulse, decodes both streams, checks frame count and audio length, and asserts the measured synthetic A/V offset is under 50 ms. The video-only test also rejects accidental writes without an audio stream. Test code is committed for hosted validation; passing results are not claimed until the checks finish.
+
+### GPU crop checkpoint
+
+- Restored the exact formatting correction from the AAC commit's hosted Windows check ([run 52043806126](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52043806126)); the check had stopped at rustfmt, before compilation.
+- Replaced the full-monitor CPU crop with the locked windows-capture 2.0.1 `Frame::buffer_crop` path. The dependency's 2.0.1 implementation uses D3D11 CopySubresourceRegion to copy only the selected, even-aligned rectangle into a staging texture. Full even-sized monitors still use the direct frame buffer. This removes the extra full-monitor CPU crop and skips staging readback completely for timestamp-rate-limited frames.
+- Added headless tests for the GPU crop box coordinates, even dimensions, out-of-bounds/overflow rejection and pre-readback cadence. GPU crop output is not yet verified on a live desktop; the remaining BGRA-to-NV12 conversion and hardware H.264 encoder measurement stay open.

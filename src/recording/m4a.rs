@@ -154,8 +154,8 @@ impl AudioStream {
             return Err("PCM buffer contains an incomplete audio frame".into());
         }
         let frames = (samples.len() / self.channels as usize) as u64;
-        let bytes = u32::try_from(std::mem::size_of_val(samples))
-            .map_err(|_| "PCM buffer is too large")?;
+        let bytes =
+            u32::try_from(std::mem::size_of_val(samples)).map_err(|_| "PCM buffer is too large")?;
         let next_frames = self
             .written_frames
             .checked_add(frames)

@@ -75,7 +75,6 @@ struct MonitorRecording {
     width: u32,
     height: u32,
     crop: CropRegion,
-    encoded: Vec<u8>,
     scratch: Vec<u8>,
 }
 
@@ -91,7 +90,7 @@ impl MonitorRecording {
             .map(|start| (start.elapsed().as_nanos() / 100) as i64)
             .unwrap_or(0);
         writer.0.finish_at(duration)?;
-        tracing::info!("Screen recording finalized: {frames} frames, {dropped} dropped");
+        tracing::info!("Screen recording finalized: {frames} frames, {dropped} rate-limited");
         Ok(())
     }
 }
@@ -104,50 +103,35 @@ struct CropRegion {
     height: u32,
 }
 
-// Crop a physical screen rectangle from a tightly packed BGRA monitor frame.
-// Drop the final row/column only when needed for H.264 4:2:0 alignment.
-fn crop_region_even(
-    pixels: &[u8],
-    source_width: u32,
-    source_height: u32,
-    region: CropRegion,
-    output: &mut Vec<u8>,
-) -> Result<(), String> {
-    let expected = (source_width as usize)
-        .checked_mul(source_height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or("Invalid capture dimensions")?;
-    let right = region
-        .x
-        .checked_add(region.width)
-        .ok_or("Invalid crop bounds")?;
-    let bottom = region
-        .y
-        .checked_add(region.height)
-        .ok_or("Invalid crop bounds")?;
-    if pixels.len() != expected
-        || region.width < 2
-        || region.height < 2
-        || right > source_width
-        || bottom > source_height
-    {
-        return Err("Selected area is outside the captured monitor".into());
+impl CropRegion {
+    /// Validated D3D11 crop box, with the far edge aligned for H.264. The
+    /// capture crate copies this area on the GPU before mapping it, avoiding
+    /// a full-monitor readback for small regions.
+    fn even_bounds(
+        self,
+        source_width: u32,
+        source_height: u32,
+    ) -> Result<(u32, u32, u32, u32), String> {
+        let right = self
+            .x
+            .checked_add(self.width)
+            .ok_or("Invalid crop bounds")?;
+        let bottom = self
+            .y
+            .checked_add(self.height)
+            .ok_or("Invalid crop bounds")?;
+        if self.width < 2 || self.height < 2 || right > source_width || bottom > source_height {
+            return Err("Selected area is outside the captured monitor".into());
+        }
+        Ok((
+            self.x,
+            self.y,
+            self.x + (self.width & !1),
+            self.y + (self.height & !1),
+        ))
     }
-    let output_width = (region.width & !1) as usize;
-    let output_height = (region.height & !1) as usize;
-    let source_stride = source_width as usize * 4;
-    let output_stride = output_width * 4;
-    let x_bytes = region.x as usize * 4;
-    output.clear();
-    output
-        .try_reserve(output_stride * output_height)
-        .map_err(|_| "Not enough memory for recording crop")?;
-    for row in 0..output_height {
-        let start = (region.y as usize + row) * source_stride + x_bytes;
-        output.extend_from_slice(&pixels[start..start + output_stride]);
-    }
-    Ok(())
 }
+
 impl GraphicsCaptureApiHandler for MonitorRecording {
     type Flags = (PathBuf, u32, u32, u32, CropRegion);
     type Error = CaptureError;
@@ -158,11 +142,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         // right column / bottom row when a display reports an odd mode.
         let encoded_width = crop.width & !1;
         let encoded_height = crop.height & !1;
-        if encoded_width == 0 || encoded_height == 0 {
-            return Err(
-                std::io::Error::other("Primary monitor is too small for H.264 recording").into(),
-            );
-        }
+        crop.even_bounds(width, height).map_err(std::io::Error::other)?;
         let writer = H264Writer::create(&path, encoded_width, encoded_height, fps)
             .map(ThreadAffineWriter)
             .map_err(std::io::Error::other)?;
@@ -172,7 +152,6 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             width,
             height,
             crop,
-            encoded: Vec::new(),
             scratch: Vec::new(),
         })
     }
@@ -193,31 +172,33 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             .into());
         }
         let timestamp = frame.timestamp()?.Duration;
-        self.first_frame_at.get_or_insert_with(Instant::now);
-        let buffer = frame.buffer()?;
-        let pixels = buffer.as_nopadding_buffer(&mut self.scratch);
-        let pixels = if self.crop.x == 0
-            && self.crop.y == 0
-            && self.crop.width == self.width
-            && self.crop.height == self.height
-            && self.width % 2 == 0
-            && self.height % 2 == 0
-        {
-            pixels
-        } else {
-            crop_region_even(
-                pixels,
-                self.width,
-                self.height,
-                self.crop,
-                &mut self.encoded,
-            )
-            .map_err(std::io::Error::other)?;
-            self.encoded.as_slice()
-        };
-        self.writer
+        let writer = self
+            .writer
             .as_mut()
-            .ok_or_else(|| std::io::Error::other("Recording already stopped"))?
+            .ok_or_else(|| std::io::Error::other("Recording already stopped"))?;
+        // Avoid a GPU-to-CPU copy entirely for frames the timestamp limiter
+        // would reject. Only accepted frames reach the staging texture.
+        if !writer
+            .0
+            .should_read_frame(timestamp)
+            .map_err(std::io::Error::other)?
+        {
+            return Ok(());
+        }
+        self.first_frame_at.get_or_insert_with(Instant::now);
+        let (left, top, right, bottom) = self
+            .crop
+            .even_bounds(self.width, self.height)
+            .map_err(std::io::Error::other)?;
+        let buffer = if left == 0 && top == 0 && right == self.width && bottom == self.height {
+            frame.buffer()?
+        } else {
+            // windows-capture 2.0.1 uses D3D11 CopySubresourceRegion into
+            // a crop-sized staging texture, then maps only that rectangle.
+            frame.buffer_crop(left, top, right, bottom)?
+        };
+        let pixels = buffer.as_nopadding_buffer(&mut self.scratch);
+        writer
             .0
             .write_bgra_at(pixels, timestamp)
             .map_err(std::io::Error::other)?;
@@ -415,66 +396,45 @@ fn record_monitor(
 
 #[cfg(test)]
 mod dimension_tests {
-    use super::{crop_for_region, crop_region_even, CropRegion, ScreenRect};
+    use super::{crop_for_region, CropRegion, ScreenRect};
 
     #[test]
-    fn crops_a_selected_offset_region_and_even_aligns_its_edges() {
-        let source: Vec<u8> = (0..48).collect(); // 4x3 BGRA pixels
-        let mut output = Vec::new();
-        crop_region_even(
-            &source,
-            4,
-            3,
-            CropRegion {
-                x: 1,
-                y: 1,
-                width: 3,
-                height: 2,
-            },
-            &mut output,
-        )
-        .unwrap();
-        assert_eq!(output.len(), 2 * 2 * 4);
-        assert_eq!(&output[..8], &source[20..28]);
-        assert_eq!(&output[8..], &source[36..44]);
+    fn gpu_crop_box_uses_selected_offset_and_even_edges() {
+        let crop = CropRegion {
+            x: 1,
+            y: 1,
+            width: 3,
+            height: 2,
+        };
+        assert_eq!(crop.even_bounds(4, 3).unwrap(), (1, 1, 3, 3));
     }
 
     #[test]
-    fn crops_odd_full_monitor_dimensions_at_the_far_edges() {
-        let source: Vec<u8> = (0..36).collect(); // 3x3 BGRA pixels
-        let mut output = Vec::new();
-        crop_region_even(
-            &source,
-            3,
-            3,
-            CropRegion {
-                x: 0,
-                y: 0,
-                width: 3,
-                height: 3,
-            },
-            &mut output,
-        )
-        .unwrap();
-        assert_eq!(output.len(), 2 * 2 * 4);
-        assert_eq!(&output[..8], &source[..8]);
-        assert_eq!(&output[8..], &source[12..20]);
+    fn odd_monitor_dimensions_crop_only_the_far_edges() {
+        let crop = CropRegion {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 3,
+        };
+        assert_eq!(crop.even_bounds(3, 3).unwrap(), (0, 0, 2, 2));
     }
 
     #[test]
-    fn rejects_malformed_or_out_of_bounds_regions() {
-        let mut output = Vec::new();
+    fn rejects_small_out_of_bounds_and_overflowing_gpu_boxes() {
         let crop = CropRegion {
             x: 0,
             y: 0,
             width: 2,
             height: 2,
         };
-        assert!(crop_region_even(&[0; 8], 3, 3, crop, &mut output).is_err());
-        assert!(
-            crop_region_even(&[0; 48], 4, 3, CropRegion { x: 3, ..crop }, &mut output,).is_err()
-        );
-        assert!(crop_region_even(&[0; 4], 1, 1, crop, &mut output).is_err());
+        assert!(crop.even_bounds(1, 1).is_err());
+        assert!(CropRegion { x: 3, ..crop }.even_bounds(4, 3).is_err());
+        let overflow = CropRegion {
+            x: u32::MAX,
+            ..crop
+        };
+        assert!(overflow.even_bounds(4, 3).is_err());
     }
 
     #[test]
