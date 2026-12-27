@@ -1146,30 +1146,25 @@ impl App {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                recording::windows_capture::record_target(
-                    partial_path.clone(),
-                    fps,
-                    stop,
-                    target,
-                )
-                .and_then(|capture_result| {
-                    if let Err(error) = std::fs::rename(&partial_path, &path) {
-                        let _ = std::fs::remove_file(&partial_path);
-                        return Err(format!("Could not finalize {}: {error}", path.display()));
-                    }
-                    let ticket = snipping_tool_ul::clipboard_queue::reserve();
-                    snipping_tool_ul::clipboard_queue::run(ticket, || {
-                        snipping_tool_ul::clipboard_image::write_files(&[path.as_path()])
-                            .map(|_| ())
+                recording::windows_capture::record_target(partial_path.clone(), fps, stop, target)
+                    .and_then(|capture_result| {
+                        if let Err(error) = std::fs::rename(&partial_path, &path) {
+                            let _ = std::fs::remove_file(&partial_path);
+                            return Err(format!("Could not finalize {}: {error}", path.display()));
+                        }
+                        let ticket = snipping_tool_ul::clipboard_queue::reserve();
+                        snipping_tool_ul::clipboard_queue::run(ticket, || {
+                            snipping_tool_ul::clipboard_image::write_files(&[path.as_path()])
+                                .map(|_| ())
+                        })
+                        .map_err(|error| {
+                            format!(
+                                "Recording saved to {} but clipboard copy failed: {error}",
+                                path.display()
+                            )
+                        })?;
+                        Ok((path.clone(), capture_result))
                     })
-                    .map_err(|error| {
-                        format!(
-                            "Recording saved to {} but clipboard copy failed: {error}",
-                            path.display()
-                        )
-                    })?;
-                    Ok((path.clone(), capture_result))
-                })
             }))
             .unwrap_or_else(|_| {
                 let _ = std::fs::remove_file(&partial_path);

@@ -97,3 +97,7 @@ Updated: 2026-12-27
 - Window encoder dimensions are initialized from the first WGC frame (rather than GetWindowRect, which can contain invisible borders). Fixed-size recording refuses a resolution change instead of silently writing malformed frames. Moving the target window does not change its identity; resizing and target closure still require live acceptance coverage.
 - Added headless matching coverage for overlapping clipped windows; the previous GPU crop remains for region/full-screen capture. No actual window/monitor capture was run on the user's working desktop.
 - The preceding GPU-crop run [52043997290](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52043997290) stopped at a single rustfmt line before tests; the related setup code was updated in this checkpoint. The new draft still requires passing hosted Windows tests, Linux/macOS regressions and isolated live acceptance. No release version bump or installed-app replacement.
+
+### Formatting follow-up
+
+- The hosted Windows `headless` job for `22dbae9` stopped at rustfmt, before compilation. Applied its exact reported `record_target` call formatting; the next run must still compile and test the combined branch.
