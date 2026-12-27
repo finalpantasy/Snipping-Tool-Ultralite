@@ -133,14 +133,20 @@ impl RecordingControl {
     /// Timestamp a stop and reserve a clipboard ticket before waking the worker.
     /// The same mutex serializes pause and stop boundaries with media snapshots.
     pub fn request_stop_with_clock(&self, clock: impl FnOnce() -> Result<i64, String>, copy: bool) {
+        self.request_stop_with_ticket(clock, || copy.then(crate::clipboard_queue::reserve));
+    }
+
+    fn request_stop_with_ticket(
+        &self,
+        clock: impl FnOnce() -> Result<i64, String>,
+        reserve_ticket: impl FnOnce() -> Option<u64>,
+    ) {
         let mut timeline = self.timeline.lock().unwrap_or_else(|p| p.into_inner());
         if self.stopped() {
             return;
         }
         timeline.stop_hns = clock().ok();
-        if copy {
-            timeline.clipboard_ticket = Some(crate::clipboard_queue::reserve());
-        }
+        timeline.clipboard_ticket = reserve_ticket();
         self.stop.store(true, Ordering::Release);
     }
 
@@ -357,6 +363,26 @@ mod tests {
         assert_eq!(timeline.video_timestamp(100, 130), None);
         assert_eq!(timeline.video_timestamp(100, 200), None);
         assert_eq!(timeline.active_duration(100, 200), 30);
+    }
+
+    #[test]
+    fn first_stop_reserves_copy_before_worker_wakes_and_never_replaces_it() {
+        let control = RecordingControl::new(Arc::new(AtomicBool::new(false)));
+        control.mark_ready();
+        control.request_stop_with_ticket(
+            || Ok(130),
+            || {
+                assert!(!control.stopped());
+                Some(17)
+            },
+        );
+        assert!(control.stopped());
+        assert_eq!(control.clipboard_ticket(), Some(17));
+        // A later UI Stop or capture-close notification must not invalidate
+        // clipboard requests made after the original stop.
+        control.request_stop_with_ticket(|| Ok(200), || panic!("Stop reserved twice"));
+        assert_eq!(control.clipboard_ticket(), Some(17));
+        assert_eq!(control.stop_hns(), Some(130));
     }
 
     #[test]

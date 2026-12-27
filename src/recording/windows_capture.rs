@@ -307,6 +307,29 @@ impl MonitorRecording {
     }
 }
 
+/// Finalize captured media even when the final audio drain fails. A failed
+/// device may leave some buffered samples; preserve them and fill only the
+/// missing part of the clip with silence.
+fn finalize_capture(
+    handler: &mut MonitorRecording,
+    audio: Option<&mut VideoAudio>,
+    stop_hns: i64,
+    mut audio_interrupted: bool,
+    drain: impl FnOnce(&mut VideoAudio) -> Result<(f32, f32), String>,
+) -> Result<VideoCaptureResult, String> {
+    if let Some(audio) = audio {
+        if let Err(error) = drain(audio) {
+            tracing::warn!("Final audio drain failed; preserving the recording: {error}");
+            audio_interrupted = true;
+            audio.stop_sources();
+        }
+        audio.write_until(handler, stop_hns, true)?;
+    }
+    let mut result = handler.finish(stop_hns)?;
+    result.audio_interrupted = audio_interrupted;
+    Ok(result)
+}
+
 #[derive(Clone, Copy)]
 struct FrameGeometry {
     width: u32,
@@ -551,7 +574,11 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        self.closed_hns = Some(self.clock.now_hns().map_err(std::io::Error::other)?);
+        let closed_hns = self.clock.now_hns().map_err(std::io::Error::other)?;
+        self.closed_hns = Some(closed_hns);
+        // The target closing is a stop request too. Reserve the clipboard
+        // generation now, not after encoding, and preserve any earlier stop.
+        self.control.request_stop_with_clock(|| Ok(closed_hns), true);
         Ok(())
     }
 }
@@ -853,21 +880,18 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         }
         let stop_hns = stop_hns?;
         let mut handler = callback.lock();
-        if let Some(audio) = &mut audio {
-            if let Err(error) = audio.drain() {
-                tracing::warn!("Final audio drain failed; preserving the recording: {error}");
-                audio_interrupted = true;
-                audio.stop_sources();
-            }
-            audio.write_until(&mut handler, stop_hns, true)?;
-        }
-        handler.finish(stop_hns)
+        finalize_capture(
+            &mut handler,
+            audio.as_mut(),
+            stop_hns,
+            audio_interrupted,
+            VideoAudio::drain,
+        )
     })();
     match finish_result {
         Ok(mut result) => {
             result.stopped_for_low_disk = stopped_for_low_disk;
             result.disk_check_failed = disk_check_failed;
-            result.audio_interrupted = audio_interrupted;
             Ok(result)
         }
         Err(error) => {
@@ -962,5 +986,68 @@ mod disk_guard_tests {
         assert!(below_stop_reserve(STOP_FREE_BYTES - 1));
         assert!(!below_stop_reserve(STOP_FREE_BYTES));
         assert!(!below_stop_reserve(STOP_FREE_BYTES + 1));
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn failed_audio_drain_preserves_decodable_video() {
+        let _com = ComApartment::initialize().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "stul-audio-recovery-{}-{}.mp4",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let result = (|| {
+            let origin = 10_000_000;
+            let control = Arc::new(RecordingControl::new(Arc::new(AtomicBool::new(false))));
+            let mut writer = H264Writer::create_with_audio(&path, 64, 64, 60, true)?;
+            let pixels = vec![128u8; 64 * 64 * 4];
+            for frame in 0..6 {
+                writer.write_bgra_at(&pixels, origin + frame * 166_667)?;
+            }
+            let mut handler = MonitorRecording {
+                writer: Some(SerializedWriter(writer)),
+                gpu: None,
+                origin_hns: Some(origin),
+                closed_hns: None,
+                clock: QpcClock::new()?,
+                control,
+                with_audio: true,
+                path: path.clone(),
+                fps: 60,
+                geometry: None,
+                capture_frames: 6,
+                scratch: Vec::new(),
+            };
+            // No physical audio endpoint is opened by this test.
+            let mut audio = VideoAudio {
+                microphone: None,
+                pc_sound: None,
+                mic_pending: TimedSource::default(),
+                pc_pending: TimedSource::default(),
+                written_frames: 0,
+                source_frames: 0,
+                pcm: Vec::with_capacity(AUDIO_CHUNK),
+            };
+            audio.mic_pending.push(origin as u64, vec![0.2; 2_400]);
+            let outcome = finalize_capture(
+                &mut handler,
+                Some(&mut audio),
+                origin + 1_000_000,
+                false,
+                |_| Err("simulated device disconnect".into()),
+            )?;
+            assert!(outcome.audio_interrupted);
+            assert_eq!(outcome.capture_frames, 6);
+            let decoded = super::super::video::tests::read_decoded_frames(&path)?;
+            assert_eq!(decoded.len(), 6);
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        result.unwrap();
     }
 }

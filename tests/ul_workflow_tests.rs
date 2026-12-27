@@ -106,10 +106,17 @@ fn quit_is_visible_in_options_and_reachable_by_mouse_and_keyboard() {
         m.hit(Point::new(quit.rect.x + 20., quit.rect.y + 16.)),
         Some(Action::Quit)
     );
-    // The options menu has eight focusable entries, ending with Quit.
-    for _ in 0..8 {
+    // The available rows vary by platform; each must be keyboard reachable.
+    let targets = m.menu_targets(660.);
+    assert_eq!(targets.last().unwrap().action, Action::Quit);
+    for target in &targets {
         m.navigate(1, 660.);
+        assert_eq!(m.enter(660.), Some(target.action));
     }
+    assert_eq!(m.enter(660.), Some(Action::Quit));
+    m.navigate(1, 660.);
+    assert_eq!(m.enter(660.), Some(targets[0].action));
+    m.navigate(-1, 660.);
     assert_eq!(m.enter(660.), Some(Action::Quit));
 }
 #[test]
