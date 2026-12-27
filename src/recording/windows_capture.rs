@@ -578,7 +578,8 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         self.closed_hns = Some(closed_hns);
         // The target closing is a stop request too. Reserve the clipboard
         // generation now, not after encoding, and preserve any earlier stop.
-        self.control.request_stop_with_clock(|| Ok(closed_hns), true);
+        self.control
+            .request_stop_with_clock(|| Ok(closed_hns), true);
         Ok(())
     }
 }
