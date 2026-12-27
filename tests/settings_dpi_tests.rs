@@ -40,7 +40,16 @@ fn settings_tabs_and_tool_toggles_keep_logical_hit_targets_at_every_dpi() {
         let before = ui.config.toolbar.visible_button_indices();
         ui.handle_action(Action::ToggleToolbar(i));
         assert_ne!(before, ui.config.toolbar.visible_button_indices());
-        assert!(matches!(ui.on_click(365., 65.), Some(Action::SwitchTab(3))));
+        // Windows has an additional Recording tab; other platforms have four.
+        let count = if cfg!(windows) { 5 } else { 4 };
+        let width = (WIN_W as f32 - 48.) / count as f32;
+        for tab in 0..count {
+            let x = 24. + (tab as f32 + 0.5) * width;
+            assert!(matches!(
+                ui.on_click(x, 65.),
+                Some(Action::SwitchTab(index)) if index == tab
+            ));
+        }
         assert!(matches!(
             ui.on_click(330., snipping_tool_ul::settings_ui::WIN_H as f32 - 40.),
             Some(Action::SaveClose)
