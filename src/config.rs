@@ -396,6 +396,11 @@ pub struct RecordingConfig {
     pub microphone: bool,
     #[serde(default)]
     pub pc_sound: bool,
+    /// Screen video is silent unless its own audio sources are explicitly enabled.
+    #[serde(default)]
+    pub video_microphone: bool,
+    #[serde(default)]
+    pub video_pc_sound: bool,
 }
 
 impl Default for RecordingConfig {
@@ -406,6 +411,8 @@ impl Default for RecordingConfig {
             video_fps: 60,
             microphone: true,
             pc_sound: false,
+            video_microphone: false,
+            video_pc_sound: false,
         }
     }
 }
@@ -798,6 +805,20 @@ mod recording_config_tests {
             toml::from_str(&encoded).expect("deserialize recording settings");
         assert_eq!(decoded.video_fps, 30);
         assert_eq!(decoded.video_hotkey, "Ctrl+Alt+F9");
+    }
+
+    #[test]
+    fn screen_audio_requires_independent_opt_in_and_round_trips() {
+        let mut config: RecordingConfig =
+            toml::from_str("microphone = true\npc_sound = true\n").unwrap();
+        assert!(config.microphone && config.pc_sound);
+        assert!(!config.video_microphone && !config.video_pc_sound);
+        config.video_microphone = true;
+        config.video_pc_sound = true;
+        config.microphone = false;
+        let decoded: RecordingConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert!(decoded.video_microphone && decoded.video_pc_sound);
+        assert!(!decoded.microphone && decoded.pc_sound);
     }
 
     #[test]

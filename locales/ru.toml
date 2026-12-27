@@ -398,6 +398,8 @@
 "Screen recording copied" = "Запись экрана скопирована"
 "Screen recording failed" = "Не удалось записать экран"
 "Screen recording FPS" = "Частота кадров записи экрана"
+"Screen recording microphone" = "Микрофон записи экрана"
+"Screen recording PC sound" = "Звук ПК для записи экрана"
 "Screen recording not started" = "Запись экрана не начата"
 "Screen recording shortcut" = "Сочетание клавиш для записи экрана"
 "Screen recording started" = "Запись экрана начата"

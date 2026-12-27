@@ -17,7 +17,10 @@ use windows_capture::settings::{
 };
 use windows_capture::window::Window;
 
+use super::mix::{self, TimedSource, SAMPLE_RATE};
 use super::video::H264Writer;
+use super::voice::Sources;
+use super::wasapi::{Capture, Endpoint};
 use super::VideoCaptureResult;
 use crate::capture::ScreenRect;
 use crate::i18n::trf;
@@ -50,12 +53,138 @@ impl Drop for ComApartment {
     }
 }
 
-// The handler is created and called on the capture worker. CaptureControl joins
-// that worker before the coordinator finalizes the writer through its callback.
-struct ThreadAffineWriter(H264Writer);
-// SAFETY: the writer is accessed under the handler mutex and finalized on
-// the capture worker on close, or on the coordinator after the worker joins.
-unsafe impl Send for ThreadAffineWriter {}
+// WGC and the recording coordinator use the multithreaded COM apartment.
+// All access to the Media Foundation sink is serialized by the WGC handler
+// mutex; the coordinator finalizes only after joining the capture worker.
+struct SerializedWriter(H264Writer);
+// SAFETY: sink writer access is serialized within the MTA. No concurrent
+// WriteSample/Finalize calls are possible.
+unsafe impl Send for SerializedWriter {}
+
+#[derive(Clone, Copy)]
+struct QpcClock {
+    frequency: i64,
+}
+
+impl QpcClock {
+    fn new() -> Result<Self, String> {
+        use windows::Win32::System::Performance::QueryPerformanceFrequency;
+        let mut frequency = 0i64;
+        unsafe { QueryPerformanceFrequency(&mut frequency) }
+            .map_err(|e| format!("Cannot read the recording clock: {e}"))?;
+        if frequency <= 0 {
+            return Err("Recording clock has an invalid frequency".into());
+        }
+        Ok(Self { frequency })
+    }
+
+    fn now_hns(self) -> Result<i64, String> {
+        use windows::Win32::System::Performance::QueryPerformanceCounter;
+        let mut ticks = 0i64;
+        unsafe { QueryPerformanceCounter(&mut ticks) }
+            .map_err(|e| format!("Cannot read the recording clock: {e}"))?;
+        if ticks < 0 {
+            return Err("Recording clock returned a negative time".into());
+        }
+        i64::try_from(i128::from(ticks) * 10_000_000 / i128::from(self.frequency))
+            .map_err(|_| "Recording clock overflow".into())
+    }
+}
+
+const SILENT: Sources = Sources {
+    microphone: false,
+    pc_sound: false,
+};
+const AUDIO_GRACE_HNS: i64 = 1_000_000; // 100 ms for late WASAPI packets
+const AUDIO_CHUNK: usize = SAMPLE_RATE as usize / 10;
+
+struct VideoAudio {
+    microphone: Option<Capture>,
+    pc_sound: Option<Capture>,
+    mic_pending: TimedSource,
+    pc_pending: TimedSource,
+    written_frames: u64,
+    pcm: Vec<i16>,
+}
+
+impl VideoAudio {
+    fn open(sources: Sources) -> Result<Option<Self>, String> {
+        if !sources.microphone && !sources.pc_sound {
+            return Ok(None);
+        }
+        // Open every explicitly requested source or fail before recording.
+        // Never silently capture an unrequested device or lose a source.
+        let microphone = sources
+            .microphone
+            .then(|| Capture::open(Endpoint::Microphone))
+            .transpose()?;
+        let pc_sound = sources
+            .pc_sound
+            .then(|| Capture::open(Endpoint::PcSound))
+            .transpose()?;
+        Ok(Some(Self {
+            microphone,
+            pc_sound,
+            mic_pending: TimedSource::default(),
+            pc_pending: TimedSource::default(),
+            written_frames: 0,
+            pcm: Vec::with_capacity(AUDIO_CHUNK),
+        }))
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        if let Some(mic) = &self.microphone {
+            mic.drain_timed(&mut self.mic_pending)?;
+        }
+        if let Some(pc) = &self.pc_sound {
+            pc.drain_timed(&mut self.pc_pending)?;
+        }
+        Ok(())
+    }
+
+    fn write_until(
+        &mut self,
+        recording: &mut MonitorRecording,
+        stop_hns: i64,
+        finalizing: bool,
+    ) -> Result<(), String> {
+        let end_hns = recording
+            .closed_hns
+            .map_or(stop_hns, |closed| closed.min(stop_hns));
+        let (Some(origin_hns), Some(writer)) = (recording.origin_hns, recording.writer.as_mut())
+        else {
+            return Ok(());
+        };
+        let elapsed = end_hns.saturating_sub(origin_hns).max(0);
+        let duration = if finalizing {
+            writer.0.final_duration_hns(elapsed)
+        } else {
+            let due = elapsed.saturating_sub(AUDIO_GRACE_HNS).max(0);
+            // WGC may have no new frames on a static desktop. Submit an
+            // occasional held frame to keep the muxer from buffering audio
+            // indefinitely while still avoiding a fresh texture readback.
+            writer
+                .0
+                .repeat_static_if_needed(origin_hns.saturating_add(due))?;
+            due
+        };
+        let frames = (u128::from(duration as u64) * u128::from(SAMPLE_RATE) / 10_000_000) as u64;
+        while self.written_frames < frames {
+            let count = (frames - self.written_frames).min(AUDIO_CHUNK as u64) as usize;
+            self.pcm.clear();
+            mix::mix_timed_frames(
+                &mut [&mut self.mic_pending, &mut self.pc_pending],
+                origin_hns as u64,
+                self.written_frames,
+                count,
+                &mut self.pcm,
+            );
+            writer.0.write_audio(&self.pcm)?;
+            self.written_frames += count as u64;
+        }
+        Ok(())
+    }
+}
 const START_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const STOP_FREE_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -80,8 +209,11 @@ fn free_space_bytes(path: &Path) -> Result<u64, String> {
 }
 
 struct MonitorRecording {
-    writer: Option<ThreadAffineWriter>,
-    first_frame_at: Option<Instant>,
+    writer: Option<SerializedWriter>,
+    origin_hns: Option<i64>,
+    closed_hns: Option<i64>,
+    clock: QpcClock,
+    with_audio: bool,
     path: PathBuf,
     fps: u32,
     geometry: Option<FrameGeometry>,
@@ -90,17 +222,17 @@ struct MonitorRecording {
 }
 
 impl MonitorRecording {
-    fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self, stop_hns: i64) -> Result<(), String> {
         if self.finalized {
             return Ok(());
         }
         let writer = self.writer.take().ok_or("No video frames were captured")?;
         let frames = writer.0.frames_written();
         let dropped = writer.0.frames_dropped();
-        let duration = self
-            .first_frame_at
-            .map(|start| (start.elapsed().as_nanos() / 100) as i64)
-            .unwrap_or(0);
+        let stop_hns = self
+            .closed_hns
+            .map_or(stop_hns, |closed| closed.min(stop_hns));
+        let duration = stop_hns.saturating_sub(self.origin_hns.unwrap_or(stop_hns));
         writer.0.finish_at(duration)?;
         self.finalized = true;
         tracing::info!("Screen recording finalized: {frames} frames, {dropped} rate-limited");
@@ -153,11 +285,11 @@ impl CropRegion {
 }
 
 impl GraphicsCaptureApiHandler for MonitorRecording {
-    type Flags = (PathBuf, u32, Option<FrameGeometry>);
+    type Flags = (PathBuf, u32, Option<FrameGeometry>, QpcClock, bool);
     type Error = CaptureError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let (path, fps, geometry) = ctx.flags;
+        let (path, fps, geometry, clock, with_audio) = ctx.flags;
         // Window frame dimensions must come from WGC's first frame, not
         // GetWindowRect (which may include invisible resize borders).
         if let Some(g) = geometry {
@@ -167,7 +299,10 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         }
         Ok(Self {
             writer: None,
-            first_frame_at: None,
+            origin_hns: None,
+            closed_hns: None,
+            clock,
+            with_audio,
             path,
             fps,
             geometry,
@@ -200,20 +335,34 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             .into());
         }
         let timestamp = frame.timestamp()?.Duration;
-        self.first_frame_at.get_or_insert_with(Instant::now);
+        if timestamp < 0 {
+            return Err(std::io::Error::other("Capture timestamp cannot be negative").into());
+        }
         if self.writer.is_none() {
+            if self.with_audio
+                && self
+                    .clock
+                    .now_hns()
+                    .map_err(std::io::Error::other)?
+                    .abs_diff(timestamp)
+                    > 50_000_000
+            {
+                return Err(std::io::Error::other("Capture and audio clocks do not agree").into());
+            }
             geometry
                 .crop
                 .even_bounds(width, height)
                 .map_err(std::io::Error::other)?;
-            let writer = H264Writer::create(
+            let writer = H264Writer::create_with_audio(
                 &self.path,
                 geometry.crop.width & !1,
                 geometry.crop.height & !1,
                 self.fps,
+                self.with_audio,
             )
             .map_err(std::io::Error::other)?;
-            self.writer = Some(ThreadAffineWriter(writer));
+            self.origin_hns = Some(timestamp);
+            self.writer = Some(SerializedWriter(writer));
         }
         let writer = self
             .writer
@@ -248,7 +397,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        self.finish().map_err(std::io::Error::other)?;
+        self.closed_hns = Some(self.clock.now_hns().map_err(std::io::Error::other)?);
         Ok(())
     }
 }
@@ -261,7 +410,7 @@ pub fn record_primary_monitor(
 ) -> Result<VideoCaptureResult, String> {
     let monitor = Monitor::primary().map_err(|e| format!("Cannot find primary monitor: {e}"))?;
     let bounds = monitor_bounds(&monitor)?;
-    record_monitor(path, fps, stop, monitor, bounds, bounds)
+    record_monitor(path, fps, stop, monitor, bounds, bounds, SILENT)
 }
 
 /// Full-screen recording selects the physical display under the pointer.
@@ -289,6 +438,16 @@ pub fn record_monitor_region(
     stop: Arc<AtomicBool>,
     region: ScreenRect,
 ) -> Result<VideoCaptureResult, String> {
+    record_monitor_region_with_audio(path, fps, stop, region, SILENT)
+}
+
+fn record_monitor_region_with_audio(
+    path: PathBuf,
+    fps: u32,
+    stop: Arc<AtomicBool>,
+    region: ScreenRect,
+    sources: Sources,
+) -> Result<VideoCaptureResult, String> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
     let center_x = i64::from(region.x) + i64::from(region.width) / 2;
@@ -303,7 +462,7 @@ pub fn record_monitor_region(
     }
     let monitor = Monitor::from_raw_hmonitor(handle.0);
     let bounds = monitor_bounds(&monitor)?;
-    record_monitor(path, fps, stop, monitor, bounds, region)
+    record_monitor(path, fps, stop, monitor, bounds, region, sources)
 }
 
 fn monitor_bounds(monitor: &Monitor) -> Result<ScreenRect, String> {
@@ -348,9 +507,12 @@ pub fn record_target(
     fps: u32,
     stop: Arc<AtomicBool>,
     target: RecordingTarget,
+    sources: Sources,
 ) -> Result<VideoCaptureResult, String> {
     match target {
-        RecordingTarget::Region(region) => record_monitor_region(path, fps, stop, region),
+        RecordingTarget::Region(region) => {
+            record_monitor_region_with_audio(path, fps, stop, region, sources)
+        }
         RecordingTarget::Window(candidate) => {
             use windows::Win32::Foundation::HWND;
             use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow};
@@ -365,7 +527,7 @@ pub fn record_target(
             if process_id != candidate.process_id || !window.is_valid() {
                 return Err("The selected window is no longer available".into());
             }
-            record_item(path, fps, stop, window, None)
+            record_item(path, fps, stop, window, None, sources)
         }
     }
 }
@@ -377,6 +539,7 @@ fn record_monitor(
     monitor: Monitor,
     bounds: ScreenRect,
     region: ScreenRect,
+    sources: Sources,
 ) -> Result<VideoCaptureResult, String> {
     let width = monitor
         .width()
@@ -393,7 +556,7 @@ fn record_monitor(
         height,
         crop,
     };
-    record_item(path, fps, stop, monitor, Some(geometry))
+    record_item(path, fps, stop, monitor, Some(geometry), sources)
 }
 
 fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
@@ -402,8 +565,10 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     stop: Arc<AtomicBool>,
     item: T,
     geometry: Option<FrameGeometry>,
+    sources: Sources,
 ) -> Result<VideoCaptureResult, String> {
     let _com = ComApartment::initialize()?;
+    let clock = QpcClock::new()?;
     let initial_free = free_space_bytes(&path)?;
     if !has_start_space(initial_free) {
         let available_mib = initial_free / (1024 * 1024);
@@ -415,6 +580,7 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     if !(1..=120).contains(&fps) {
         return Err("Frame rate must be between 1 and 120 FPS".into());
     }
+    let mut audio = VideoAudio::open(sources)?;
     let settings = Settings::new(
         item,
         CursorCaptureSettings::WithCursor,
@@ -423,7 +589,7 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps))),
         DirtyRegionSettings::ReportAndRender,
         ColorFormat::Bgra8,
-        (path.clone(), fps, geometry),
+        (path.clone(), fps, geometry, clock, audio.is_some()),
     );
     let capture = match MonitorRecording::start_free_threaded(settings) {
         Ok(capture) => capture,
@@ -437,7 +603,19 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     let mut stopped_for_low_disk = false;
     let mut disk_check_failed = false;
     let mut last_disk_check = Instant::now();
+    let mut failure = None;
     while !stop.load(Ordering::Acquire) && !capture.is_finished() {
+        if let Some(audio) = &mut audio {
+            let result = audio.drain().and_then(|_| {
+                let now = clock.now_hns()?;
+                audio.write_until(&mut callback.lock(), now, false)
+            });
+            if let Err(error) = result {
+                failure = Some(error);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+        }
         if last_disk_check.elapsed() >= Duration::from_secs(1) {
             last_disk_check = Instant::now();
             match free_space_bytes(&path) {
@@ -455,21 +633,32 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(if audio.is_some() { 10 } else { 25 }));
     }
 
-    // stop() posts WM_QUIT and joins the capture worker. Only then is the
-    // callback idle and safe to finalize; this also handles a static desktop.
+    // Capture the stop time before joining. Closing or stopping capture may
+    // take a moment; do not record that extra time into the file.
+    let stop_hns = clock.now_hns();
     let stop_result = capture
         .stop()
         .map_err(|e| format!("Could not stop screen capture: {e}"));
-    let finish_result = callback.lock().finish();
-    if let Err(error) = stop_result {
-        let _ = finish_result;
-        let _ = std::fs::remove_file(&path);
-        return Err(error);
-    }
+    let finish_result = (|| {
+        stop_result?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let stop_hns = stop_hns?;
+        let mut handler = callback.lock();
+        if let Some(audio) = &mut audio {
+            audio.drain()?;
+            audio.write_until(&mut handler, stop_hns, true)?;
+        }
+        handler.finish(stop_hns)
+    })();
     if let Err(error) = finish_result {
+        // Drop the sink before unlinking the incomplete MP4.
+        drop(callback.lock().writer.take());
+        drop(callback);
         let _ = std::fs::remove_file(&path);
         return Err(error);
     }

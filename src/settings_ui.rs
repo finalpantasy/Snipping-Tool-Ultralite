@@ -25,6 +25,15 @@ const COLOR_CHOICES: &[(&str, Color)] = &[
     ("mauve", Color::mauve()),
 ];
 
+#[cfg(windows)]
+const TABS: [&str; 5] = [
+    n_("General"),
+    n_("Shortcuts"),
+    n_("Tools"),
+    n_("Windows"),
+    n_("Recording"),
+];
+#[cfg(not(windows))]
 const TABS: [&str; 4] = [n_("General"), n_("Shortcuts"), n_("Tools"), n_("Windows")];
 
 // Layout grid, logical pixels. Sections are cards; rows put the label on the
@@ -52,6 +61,8 @@ pub enum Action {
     ToggleEditorOnTop,
     ToggleVoiceMicrophone,
     ToggleVoicePcSound,
+    ToggleVideoMicrophone,
+    ToggleVideoPcSound,
     ToggleVoiceHotkey,
     ToggleVideoHotkey,
     VideoFpsPrev,
@@ -593,6 +604,7 @@ impl SettingsUi {
             0 => render_general_tab(&mut p, &self.config, autostart, self.editing_hotkey),
             1 => render_shortcuts_tab(&mut p, &self.config, self.editing_shortcut),
             2 => render_toolbar_tab(&mut p, &self.config),
+            4 => render_recording_tab(&mut p, &self.config),
             _ => {
                 crate::windows_integration::draw_cached(
                     p.c.pixmap,
@@ -601,7 +613,6 @@ impl SettingsUi {
                     Some(Point::new(self.cursor_pos.0, self.cursor_pos.1)),
                     p.c.icons,
                 );
-                render_voice_section(&mut p, &self.config);
                 if !self.integration_pending {
                     p.hit(
                         crate::windows_integration::TAKEOVER_BUTTON,
@@ -707,6 +718,16 @@ impl SettingsUi {
             }
             Action::ToggleVoicePcSound => {
                 self.config.recording.pc_sound = !self.config.recording.pc_sound;
+                self.needs_redraw = true;
+                false
+            }
+            Action::ToggleVideoMicrophone => {
+                self.config.recording.video_microphone = !self.config.recording.video_microphone;
+                self.needs_redraw = true;
+                false
+            }
+            Action::ToggleVideoPcSound => {
+                self.config.recording.video_pc_sound = !self.config.recording.video_pc_sound;
                 self.needs_redraw = true;
                 false
             }
@@ -967,10 +988,10 @@ fn render_general_tab(p: &mut Painter, config: &Config, autostart: bool, editing
     );
 }
 
-/// Recording preferences under the Windows integration controls.
-fn render_voice_section(p: &mut Painter, config: &Config) {
+/// Independent controls for voice notes and screen recording.
+fn render_recording_tab(p: &mut Painter, config: &Config) {
     let recording = &config.recording;
-    let top = p.section(424., n_("Recording"), ROW_H * 5.);
+    let top = p.section(105., n_("Voice note"), ROW_H * 3.);
     let row = p.row(top, ROW_H, n_("Voice note microphone"), 40.);
     p.switch(row, recording.microphone, Action::ToggleVoiceMicrophone);
     p.divider(top + ROW_H);
@@ -978,7 +999,7 @@ fn render_voice_section(p: &mut Painter, config: &Config) {
     p.switch(row, recording.pc_sound, Action::ToggleVoicePcSound);
     p.divider(top + ROW_H * 2.);
     let voice_on = !recording.voice_hotkey.is_empty();
-    let row = p.row(top + ROW_H * 2., ROW_H, n_("Voice note shortcut"), 40.);
+    let row = p.row(top + ROW_H * 2., ROW_H, n_("Voice note shortcut"), 152.);
     p.switch(row, voice_on, Action::ToggleVoiceHotkey);
     let voice_binding = if voice_on {
         recording.voice_hotkey.clone()
@@ -996,21 +1017,31 @@ fn render_voice_section(p: &mut Painter, config: &Config) {
             theme::text_muted()
         },
     );
-    p.divider(top + ROW_H * 3.);
-    let fps_row = p.row(top + ROW_H * 3., ROW_H, n_("Screen recording FPS"), 40.);
+    let top = p.section(240., n_("Screen recording"), ROW_H * 4.);
+    let row = p.row(top, ROW_H, n_("Screen recording microphone"), 40.);
+    p.switch(
+        row,
+        recording.video_microphone,
+        Action::ToggleVideoMicrophone,
+    );
+    p.divider(top + ROW_H);
+    let row = p.row(top + ROW_H, ROW_H, n_("Screen recording PC sound"), 40.);
+    p.switch(row, recording.video_pc_sound, Action::ToggleVideoPcSound);
+    p.divider(top + ROW_H * 2.);
+    let fps_row = p.row(top + ROW_H * 2., ROW_H, n_("Screen recording FPS"), 88.);
     p.stepper_with(
         fps_row,
         &format!("{} FPS", recording.video_fps),
         88.,
         [Action::VideoFpsPrev, Action::VideoFpsNext],
     );
-    p.divider(top + ROW_H * 4.);
+    p.divider(top + ROW_H * 3.);
     let video_on = !recording.video_hotkey.is_empty();
     let row = p.row(
-        top + ROW_H * 4.,
+        top + ROW_H * 3.,
         ROW_H,
         n_("Screen recording shortcut"),
-        40.,
+        152.,
     );
     p.switch(row, video_on, Action::ToggleVideoHotkey);
     let video_binding = if video_on {

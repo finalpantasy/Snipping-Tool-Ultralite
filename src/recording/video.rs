@@ -250,6 +250,39 @@ impl H264Writer {
         Ok(())
     }
 
+    /// Submit one held frame if capture has been static for at least one
+    /// second. Keep audio interleaving bounded without polling the GPU or
+    /// storing a second full-size frame throughout normal moving capture.
+    pub fn repeat_static_if_needed(&mut self, capture_time_hns: i64) -> Result<(), String> {
+        let (Some(origin), Some(last), Some(pending)) = (
+            self.first_timestamp,
+            self.last_timestamp,
+            self.pending.as_ref(),
+        ) else {
+            return Ok(());
+        };
+        if capture_time_hns.saturating_sub(origin).saturating_sub(last) < HNS_PER_SECOND {
+            return Ok(());
+        }
+        let buffer = unsafe { pending.ConvertToContiguousBuffer() }
+            .map_err(|e| format!("Cannot read held video frame: {e}"))?;
+        let expected = (self.width as usize) * (self.height as usize) * 4;
+        let length = unsafe { buffer.GetCurrentLength() }
+            .map_err(|e| format!("Cannot read held video frame length: {e}"))?
+            as usize;
+        if length != expected {
+            return Err("Held video frame has an invalid size".into());
+        }
+        let mut ptr = std::ptr::null_mut();
+        unsafe { buffer.Lock(&mut ptr, None, None) }
+            .map_err(|e| format!("Cannot lock held video frame: {e}"))?;
+        // SAFETY: length was verified against the original full frame size.
+        let pixels = unsafe { std::slice::from_raw_parts(ptr, length) }.to_vec();
+        unsafe { buffer.Unlock() }.map_err(|e| format!("Cannot unlock held video frame: {e}"))?;
+        // The old sample is no longer locked when the writer flushes it.
+        self.write_bgra_at(&pixels, capture_time_hns)
+    }
+
     /// Append mono 48 kHz PCM to the MP4's audio track. The sample count
     /// determines the audio timestamps; the caller supplies silence for gaps.
     pub fn write_audio(&mut self, pcm: &[i16]) -> Result<(), String> {
@@ -295,12 +328,18 @@ impl H264Writer {
             .map(|last| (last + frame_period_hns(self.fps)) as f64 / HNS_PER_SECOND as f64)
             .unwrap_or(0.0)
     }
+    pub fn final_duration_hns(&self, requested_hns: i64) -> i64 {
+        self.last_timestamp.map_or(0, |last| {
+            requested_hns.max(last.saturating_add(frame_period_hns(self.fps)))
+        })
+    }
+
     pub fn finish_at(mut self, total_duration_hns: i64) -> Result<(), String> {
         let had_frames = self.frames > 0;
         if let Some(last) = self.last_timestamp {
-            let duration = total_duration_hns
-                .saturating_sub(last)
-                .max(frame_period_hns(self.fps));
+            let duration = self
+                .final_duration_hns(total_duration_hns)
+                .saturating_sub(last);
             self.flush_pending(duration)?;
         }
         unsafe { self.writer.Finalize() }.map_err(|e| format!("Failed to finalize MP4: {e}"))?;
@@ -553,6 +592,38 @@ mod tests {
                 "synthetic A/V offset: {} ms",
                 (pulse_time - flash_time) * 1000.0
             );
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        unsafe { CoUninitialize() };
+        result.unwrap();
+    }
+
+    #[test]
+    fn held_static_frame_keeps_audio_interleaved_without_new_capture() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let path =
+            std::env::temp_dir().join(format!("stul-video-static-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = (|| {
+            let mut writer = H264Writer::create_with_audio(&path, 64, 64, 60, true)?;
+            let frame = vec![128u8; 64 * 64 * 4];
+            let origin = 50_000_000;
+            writer.write_bgra_at(&frame, origin)?;
+            writer.repeat_static_if_needed(origin + 5_000_000)?;
+            assert_eq!(writer.frames_written(), 1);
+            writer.write_audio(&vec![0i16; 24_000])?;
+            writer.repeat_static_if_needed(origin + 10_000_000)?;
+            assert_eq!(writer.frames_written(), 2);
+            writer.write_audio(&vec![0i16; 48_000])?;
+            assert_eq!(writer.final_duration_hns(15_000_000), 15_000_000);
+            writer.finish_at(15_000_000)?;
+            let video = read_decoded_frames(&path)?;
+            assert_eq!(video.len(), 2);
+            assert!(video.iter().all(|(_, luma)| *luma > 50 && *luma < 200));
+            let (rate, channels, audio) = super::super::m4a::decode_pcm(&path)?;
+            assert_eq!((rate, channels), (SAMPLE_RATE, 1));
+            assert!((audio.len() as f64 / f64::from(rate) - 1.5).abs() < 0.1);
             Ok::<(), String>(())
         })();
         let _ = std::fs::remove_file(&path);

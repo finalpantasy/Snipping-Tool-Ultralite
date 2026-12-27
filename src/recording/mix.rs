@@ -60,6 +60,90 @@ pub fn mix_frames(sources: &mut [&mut Source], frames: usize, out: &mut Vec<i16>
     }
 }
 
+/// A WASAPI packet whose timestamp is already expressed in 100 ns QPC
+/// units, matching Windows Graphics Capture's system-relative timestamp.
+struct TimedPacket {
+    start_hns: u64,
+    samples: Vec<f32>,
+}
+
+/// Bounded packet queue for one recording source. Unlike the voice-note
+/// FIFO, this preserves the actual QPC positions so silence, device gaps,
+/// and packets captured before the first video frame stay aligned.
+#[derive(Default)]
+pub struct TimedSource {
+    packets: VecDeque<TimedPacket>,
+    queued_frames: usize,
+}
+
+const MAX_QUEUED_FRAMES: usize = SAMPLE_RATE as usize * 2;
+
+fn relative_frame(timestamp: u64, origin: u64) -> i128 {
+    ((i128::from(timestamp) - i128::from(origin)) * i128::from(SAMPLE_RATE)).div_euclid(10_000_000)
+}
+
+impl TimedSource {
+    pub fn push(&mut self, start_hns: u64, samples: Vec<f32>) {
+        if samples.is_empty() {
+            return;
+        }
+        self.queued_frames += samples.len();
+        self.packets.push_back(TimedPacket { start_hns, samples });
+        // Bound memory even if the first frame or encoder is delayed.
+        while self.queued_frames > MAX_QUEUED_FRAMES {
+            if let Some(packet) = self.packets.pop_front() {
+                self.queued_frames -= packet.samples.len();
+            }
+        }
+    }
+
+    fn add_to(&mut self, origin_hns: u64, start_frame: u64, acc: &mut [f32]) {
+        let start = i128::from(start_frame);
+        let end = start + acc.len() as i128;
+        let mut source = vec![0.0f32; acc.len()];
+        for packet in &self.packets {
+            let packet_start = relative_frame(packet.start_hns, origin_hns);
+            let packet_end = packet_start + packet.samples.len() as i128;
+            let overlap_start = start.max(packet_start);
+            let overlap_end = end.min(packet_end);
+            if overlap_start < overlap_end {
+                let dst = (overlap_start - start) as usize;
+                let src = (overlap_start - packet_start) as usize;
+                let len = (overlap_end - overlap_start) as usize;
+                // If endpoint timestamps overlap, the later packet replaces
+                // the overlap instead of adding the same source twice.
+                source[dst..dst + len].copy_from_slice(&packet.samples[src..src + len]);
+            }
+        }
+        for (slot, value) in acc.iter_mut().zip(source) {
+            *slot += value;
+        }
+        self.packets.retain(|packet| {
+            relative_frame(packet.start_hns, origin_hns) + packet.samples.len() as i128 > end
+        });
+        self.queued_frames = self.packets.iter().map(|packet| packet.samples.len()).sum();
+    }
+}
+
+/// Mix a fixed range on the video sample clock. Empty or missing portions
+/// of either source remain silence; the result is exactly `frames` long.
+pub fn mix_timed_frames(
+    sources: &mut [&mut TimedSource],
+    origin_hns: u64,
+    start_frame: u64,
+    frames: usize,
+    out: &mut Vec<i16>,
+) {
+    let mut acc = vec![0.0f32; frames];
+    for source in sources {
+        source.add_to(origin_hns, start_frame, &mut acc);
+    }
+    out.extend(
+        acc.into_iter()
+            .map(|value| (value.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16),
+    );
+}
+
 /// `Voice note 2026-12-16 at 14.05.33.m4a`, safe on every file system.
 pub fn file_name(prefix: &str, extension: &str, now: chrono::NaiveDateTime) -> String {
     format!(
@@ -127,6 +211,48 @@ mod tests {
         mic.pending.extend((0..10).map(|n| n as f32));
         mic.bound(4, 2);
         assert_eq!(mic.pending, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn timed_packets_preserve_silence_and_clip_pre_video_samples() {
+        let origin = 1_000_000;
+        let mut mic = TimedSource::default();
+        let mut pc = TimedSource::default();
+        mic.push(origin - 10_000, vec![0.5; 96]); // starts 1 ms before video
+        pc.push(origin + 20_000, vec![0.25; 48]); // starts 2 ms after video
+        let mut pcm = Vec::new();
+        mix_timed_frames(&mut [&mut mic, &mut pc], origin, 0, 144, &mut pcm);
+        let half = (0.5 * i16::MAX as f32).round() as i16;
+        let quarter = (0.25 * i16::MAX as f32).round() as i16;
+        assert_eq!(&pcm[..48], &[half; 48]);
+        assert_eq!(&pcm[48..96], &[0; 48]);
+        assert_eq!(&pcm[96..], &[quarter; 48]);
+        assert_eq!((mic.queued_frames, pc.queued_frames), (0, 0));
+    }
+
+    #[test]
+    fn timed_packets_mix_clipped_sources_and_keep_unconsumed_tail() {
+        let origin = 1_000_000;
+        let mut a = TimedSource::default();
+        let mut b = TimedSource::default();
+        a.push(origin, vec![0.75; 96]);
+        b.push(origin, vec![0.75; 48]);
+        let mut pcm = Vec::new();
+        mix_timed_frames(&mut [&mut a, &mut b], origin, 0, 48, &mut pcm);
+        assert_eq!(pcm, [i16::MAX; 48]);
+        pcm.clear();
+        mix_timed_frames(&mut [&mut a, &mut b], origin, 48, 48, &mut pcm);
+        assert_eq!(pcm, [(0.75 * i16::MAX as f32).round() as i16; 48]);
+    }
+
+    #[test]
+    fn timed_queue_cannot_grow_without_video_frames() {
+        let mut source = TimedSource::default();
+        for n in 0..4 {
+            source.push(n * 10_000_000, vec![0.1; SAMPLE_RATE as usize]);
+        }
+        assert_eq!(source.queued_frames, MAX_QUEUED_FRAMES);
+        assert_eq!(source.packets.len(), 2);
     }
 
     #[test]

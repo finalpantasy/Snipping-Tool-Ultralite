@@ -101,3 +101,13 @@ Updated: 2026-12-27
 ### Formatting follow-up
 
 - The hosted Windows `headless` job for `22dbae9` stopped at rustfmt, before compilation. Applied its exact reported `record_target` call formatting; the next run must still compile and test the combined branch.
+
+### Live audio integration checkpoint — 2026-12-27
+
+- Windows remote connection recovered. Preserved the previous dirty checkout in a named Git stash, then fast-forwarded the local draft branch without dropping any changes. No installed app, startup registration, or desktop capture was changed.
+- Prior combined branch run [52044406097](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52044406097) completed Windows cargo test and clippy and reached portable packaging. This validates the prior branch, not the new live audio code.
+- Connected independent, default-off screen-recording microphone and PC sound choices to the shared WASAPI capture and H.264/AAC sink writer. Moved recording settings to a dedicated Windows tab so the source controls do not overflow the integration page.
+- Mix WASAPI packets at their actual 100-ns QPC timestamps relative to the first WGC frame; handle pre-video audio, gaps, silence, overlapping packets and bounded source queues. Fail closed when an opted-in source cannot open or a device reports an invalid timestamp. Use a shared QPC stop time for video and audio finalization.
+- For static capture with audio, occasionally repeat the last held frame without a new GPU readback to bound audio interleaving; a synthetic decoded static-frame/AAC fixture covers this path.
+- Local focused Rust timing tests: 3 passed, 0 failed; rustfmt and git diff --check passed; i18n: 412 source strings, 0 missing and 0 stale across 15 catalogs. The initially launched baseline cargo check was intentionally stopped before project compilation because dependencies were rebuilding; combined branch validation must still run.
+- Real microphone/loopback playback and A/V synchronization, pause/resume, floating bar, actual hardware encode and NV12, editing/export/history/retention, isolated GUI acceptance and release packaging remain unverified or incomplete. Keep the draft in review only.

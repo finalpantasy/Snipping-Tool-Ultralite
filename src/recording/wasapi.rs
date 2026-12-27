@@ -115,6 +115,49 @@ impl Capture {
             peak = peak.max(arrived);
         }
     }
+    /// Drain packets with their source QPC position (already in 100-ns units).
+    /// Never invent a timestamp when a driver explicitly marks it invalid.
+    pub fn drain_timed(&self, out: &mut super::mix::TimedSource) -> Result<(), String> {
+        let fail = |e: windows::core::Error| format!("Audio capture stopped: {e}");
+        loop {
+            let waiting = unsafe { self.capture.GetNextPacketSize() }.map_err(fail)?;
+            if waiting == 0 {
+                return Ok(());
+            }
+            let mut data = std::ptr::null_mut();
+            let mut frames = 0u32;
+            let mut flags = 0u32;
+            let mut qpc_hns = 0u64;
+            unsafe {
+                self.capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc_hns))
+            }
+            .map_err(fail)?;
+            let invalid_time = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
+            let samples = if invalid_time {
+                Vec::new()
+            } else if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                vec![0.0; frames as usize]
+            } else {
+                // SAFETY: GetBuffer returned the negotiated interleaved float format.
+                let samples = unsafe {
+                    std::slice::from_raw_parts(
+                        data.cast::<f32>(),
+                        frames as usize * CHANNELS as usize,
+                    )
+                };
+                samples
+                    .chunks_exact(CHANNELS as usize)
+                    .map(|frame| frame.iter().sum::<f32>() / f32::from(CHANNELS))
+                    .collect()
+            };
+            unsafe { self.capture.ReleaseBuffer(frames) }.map_err(fail)?;
+            if invalid_time {
+                return Err("Audio device returned an invalid capture timestamp".into());
+            }
+            out.push(qpc_hns, samples);
+        }
+    }
 }
 
 impl Drop for Capture {
