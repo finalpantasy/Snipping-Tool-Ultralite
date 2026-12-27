@@ -118,8 +118,15 @@ impl TimedSource {
         for (slot, value) in acc.iter_mut().zip(source) {
             *slot += value;
         }
+        self.discard_before(origin_hns, start_frame.saturating_add(acc.len() as u64));
+    }
+
+    /// Drop source packets already consumed or covered by a paused interval.
+    /// Keep any packet tail that crosses back into active recording.
+    pub fn discard_before(&mut self, origin_hns: u64, end_frame: u64) {
         self.packets.retain(|packet| {
-            relative_frame(packet.start_hns, origin_hns) + packet.samples.len() as i128 > end
+            relative_frame(packet.start_hns, origin_hns) + packet.samples.len() as i128
+                > i128::from(end_frame)
         });
         self.queued_frames = self.packets.iter().map(|packet| packet.samples.len()).sum();
     }
@@ -243,6 +250,18 @@ mod tests {
         pcm.clear();
         mix_timed_frames(&mut [&mut a, &mut b], origin, 48, 48, &mut pcm);
         assert_eq!(pcm, [(0.75 * i16::MAX as f32).round() as i16; 48]);
+    }
+
+    #[test]
+    fn discard_paused_audio_keeps_only_the_resumed_packet_tail() {
+        let origin = 1_000_000;
+        let mut source = TimedSource::default();
+        source.push(origin, vec![0.5; 96]);
+        source.discard_before(origin, 48);
+        let mut pcm = Vec::new();
+        mix_timed_frames(&mut [&mut source], origin, 48, 48, &mut pcm);
+        assert_eq!(pcm, [(0.5 * i16::MAX as f32).round() as i16; 48]);
+        assert!(source.packets.is_empty());
     }
 
     #[test]

@@ -279,7 +279,9 @@ struct App {
     #[cfg(windows)]
     voice: Option<snipping_tool_ul::recording::voice::VoiceRecorder>,
     #[cfg(windows)]
-    video_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    video_control: Option<Arc<snipping_tool_ul::recording::timeline::RecordingControl>>,
+    #[cfg(windows)]
+    video_bar: Option<snipping_tool_ul::recording::bar::RecordingBar>,
     #[cfg(windows)]
     video_pending_target: Option<snipping_tool_ul::recording::windows_capture::RecordingTarget>,
     #[cfg(windows)]
@@ -399,7 +401,9 @@ impl App {
             #[cfg(windows)]
             voice: None,
             #[cfg(windows)]
-            video_stop: None,
+            video_control: None,
+            #[cfg(windows)]
+            video_bar: None,
             #[cfg(windows)]
             video_pending_target: None,
             #[cfg(windows)]
@@ -969,7 +973,7 @@ impl App {
 
     #[cfg(windows)]
     fn video_recording(&self) -> bool {
-        self.video_stop.is_some()
+        self.video_control.is_some()
     }
 
     #[cfg(windows)]
@@ -978,10 +982,27 @@ impl App {
         let hotkey = self.registered_video_hotkey.clone();
         if let Some(tray) = &self.tray {
             tray.update_video(hotkey.as_deref(), recording);
+            tray.update_video_pause(
+                self.video_control.as_ref().is_some_and(|control| control.ready() && !control.stopped()),
+                self.video_control.as_ref().is_some_and(|control| control.paused()),
+            );
         }
         if let Some(home) = &mut self.launcher {
             home.model.video_recording = recording;
             home.window.request_redraw();
+        }
+    }
+
+    #[cfg(windows)]
+    fn toggle_video_pause(&mut self) {
+        if let Some(control) = &self.video_control {
+            if let Err(error) = snipping_tool_ul::recording::windows_capture::toggle_pause(control) {
+                tracing::warn!("Could not toggle recording pause: {error}");
+            }
+        }
+        self.sync_video_indicator();
+        if let Some(bar) = &self.video_bar {
+            bar.window.request_redraw();
         }
     }
 
@@ -1075,20 +1096,23 @@ impl App {
     /// Start or stop a 30/60 FPS screen recording.
     #[cfg(windows)]
     fn toggle_video_recording(&mut self, event_loop: &ActiveEventLoop) {
-        use std::sync::atomic::Ordering;
-
         if self.video_pending_target.is_some() {
             self.cancel_countdown(event_loop);
             return;
         }
 
-        if let Some(stop) = &self.video_stop {
-            stop.store(true, Ordering::Release);
-            let _ = Notification::new()
-                .summary(tr("Stopping screen recording"))
-                .body(tr("Finalizing the MP4 file..."))
-                .timeout(3000)
-                .show();
+        if let Some(control) = &self.video_control {
+            control.request_stop();
+            self.sync_video_indicator();
+            if let Some(bar) = &self.video_bar {
+                bar.window.request_redraw();
+            } else {
+                let _ = Notification::new()
+                    .summary(tr("Stopping screen recording"))
+                    .body(tr("Finalizing the MP4 file..."))
+                    .timeout(3000)
+                    .show();
+            }
             return;
         }
         if self.voice.is_some() {
@@ -1135,8 +1159,8 @@ impl App {
         };
 
         let partial_path = path.with_extension("partial.mp4");
-        let stop = Arc::new(AtomicBool::new(false));
-        self.video_stop = Some(stop.clone());
+        let control = Arc::new(recording::timeline::RecordingControl::new(Arc::new(AtomicBool::new(false))));
+        self.video_control = Some(control.clone());
         self.sync_video_indicator();
         let fps = if self.config.recording.video_fps == 30 {
             30
@@ -1147,13 +1171,20 @@ impl App {
             microphone: self.config.recording.video_microphone,
             pc_sound: self.config.recording.video_pc_sound,
         };
+        self.video_bar = match recording::bar::RecordingBar::create(event_loop, target, control.clone(), sources) {
+            Ok(bar) => Some(bar),
+            Err(error) => {
+                tracing::warn!("Capture-excluded recording controls unavailable; use the tray: {error}");
+                None
+            }
+        };
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 recording::windows_capture::record_target(
                     partial_path.clone(),
                     fps,
-                    stop,
+                    control,
                     target,
                     sources,
                 )
@@ -1183,6 +1214,11 @@ impl App {
             let _ = proxy.send_event(UserEvent::VideoFinished(result));
         });
 
+        // Never place a start notification over a video when the protected bar
+        // is visible. If Windows rejected exclusion, the tray remains usable.
+        if self.video_bar.is_some() {
+            return;
+        }
         let stop_hint = self.registered_video_hotkey.as_deref().map_or_else(
             || tr("Choose Stop screen recording in the tray or Home Options menu.").to_string(),
             |hotkey| {
@@ -1213,7 +1249,8 @@ impl App {
             String,
         >,
     ) {
-        self.video_stop = None;
+        self.video_control = None;
+        self.video_bar = None;
         self.sync_video_indicator();
         match result {
             Ok((path, capture_result)) => {
@@ -2677,6 +2714,9 @@ impl App {
                 } else if tray.video_id.as_ref() == Some(&event.id) {
                     #[cfg(windows)]
                     self.toggle_video_recording(event_loop);
+                } else if tray.video_pause_id.as_ref() == Some(&event.id) {
+                    #[cfg(windows)]
+                    self.toggle_video_pause();
                 } else if event.id == tray.repeat_id {
                     // The tray menu was just on screen; let it disappear first.
                     self.trigger_repeat_capture(event_loop, true);
@@ -3569,6 +3609,16 @@ impl ApplicationHandler<UserEvent> for App {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        #[cfg(windows)]
+        if let Some(bar) = self.video_bar.as_mut().filter(|bar| bar.window.id() == _window_id) {
+            use snipping_tool_ul::recording::bar::Action;
+            match bar.event(&event) {
+                Action::TogglePause => self.toggle_video_pause(),
+                Action::Stop => self.toggle_video_recording(_event_loop),
+                Action::None => {}
+            }
+            return;
+        }
         // Do not close a legacy overlay after subsequent user interaction.
         let interaction = match &event {
             WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
@@ -5617,12 +5667,27 @@ impl ApplicationHandler<UserEvent> for App {
 
         // Pick the earliest deadline once. An idle branch must never erase a timer.
         let now = Instant::now();
+        #[cfg(windows)]
+        let recording_wake = {
+            if let Some(bar) = &mut self.video_bar {
+                bar.tick(now);
+            }
+            if let (Some(tray), Some(control)) = (&self.tray, &self.video_control) {
+                tray.update_video_pause(control.ready() && !control.stopped(), control.paused());
+            }
+            self.video_bar.as_ref().map(|bar| bar.next_tick()).or_else(|| {
+                self.video_control.is_some().then_some(now + Duration::from_millis(250))
+            })
+        };
+        #[cfg(not(windows))]
+        let recording_wake = None;
         let toast = if let AppState::Capturing(ref o) = self.state {
             o.toast_until.filter(|t| *t > now)
         } else {
             None
         };
         let deadline = snipping_tool_ul::scheduling::next_wake([
+            recording_wake,
             self.countdown.as_ref().map(|cd| cd.next_tick()),
             self.capture_at,
             toast,
@@ -5658,6 +5723,8 @@ impl App {
             && self.overlay_window.is_none()
             && !self.picker_active
             && self.capture_at.is_none();
+        #[cfg(windows)]
+        let idle = idle && self.video_control.is_none();
         if !idle {
             self.idle_trimmed = false;
             return;

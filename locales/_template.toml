@@ -505,7 +505,7 @@
 # src/history_ui.rs:494
 "Recent captures" = ""
 # src/launcher.rs:773
-"Record screen (video only)" = ""
+"Record screen" = ""
 # src/tray.rs:248
 "Record voice note" = ""
 # src/settings_ui.rs:34
@@ -826,3 +826,17 @@
 "{service} response was too large." = ""
 # src/upload.rs:212
 "{service} returned HTTP status {status}." = ""
+# src/recording/bar.rs:230
+"Pause" = ""
+# src/recording/bar.rs:230
+"Resume" = ""
+# src/recording/bar.rs:234
+"Stop" = ""
+# src/recording/bar.rs:236
+"Microphone" = ""
+# src/recording/bar.rs:237
+"PC sound" = ""
+# src/tray.rs:299
+"Pause screen recording" = ""
+# src/tray.rs:297
+"Resume screen recording" = ""

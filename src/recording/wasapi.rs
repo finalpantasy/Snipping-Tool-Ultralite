@@ -117,12 +117,13 @@ impl Capture {
     }
     /// Drain packets with their source QPC position (already in 100-ns units).
     /// Never invent a timestamp when a driver explicitly marks it invalid.
-    pub fn drain_timed(&self, out: &mut super::mix::TimedSource) -> Result<(), String> {
+    pub fn drain_timed(&self, out: &mut super::mix::TimedSource) -> Result<f32, String> {
+        let mut peak = 0.0f32;
         let fail = |e: windows::core::Error| format!("Audio capture stopped: {e}");
         loop {
             let waiting = unsafe { self.capture.GetNextPacketSize() }.map_err(fail)?;
             if waiting == 0 {
-                return Ok(());
+                return Ok(peak);
             }
             let mut data = std::ptr::null_mut();
             let mut frames = 0u32;
@@ -155,6 +156,7 @@ impl Capture {
             if invalid_time {
                 return Err("Audio device returned an invalid capture timestamp".into());
             }
+            peak = peak.max(super::mix::peak(&samples));
             out.push(qpc_hns, samples);
         }
     }

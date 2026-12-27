@@ -770,7 +770,7 @@ impl Model {
                     if self.video_recording {
                         tr("Stop screen recording").into()
                     } else {
-                        tr("Record screen (video only)").into()
+                        tr("Record screen").into()
                     },
                     false,
                 ),

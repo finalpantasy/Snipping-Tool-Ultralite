@@ -1,5 +1,9 @@
 //! Voice notes and experimental Windows screen recording (docs/RECORDING-PLAN.md).
 pub mod mix;
+pub mod timeline;
+
+#[cfg(windows)]
+pub mod bar;
 
 #[cfg(windows)]
 pub mod m4a;
