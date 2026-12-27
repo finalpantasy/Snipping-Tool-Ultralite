@@ -631,7 +631,9 @@ mod tests {
             // instead of requiring a particular encoder's expansion policy.
             assert!((2..=91).contains(&video.len()));
             assert!(video.windows(2).all(|pair| pair[0].0 < pair[1].0));
-            assert!(video.iter().all(|(_, duration, luma)| *duration > 0 && *luma > 50 && *luma < 200));
+            assert!(video
+                .iter()
+                .all(|(_, duration, luma)| *duration > 0 && *luma > 50 && *luma < 200));
             let (last_time, last_duration, _) = *video.last().ok_or("Decoded video is empty")?;
             let end = last_time.saturating_add(last_duration);
             assert!(

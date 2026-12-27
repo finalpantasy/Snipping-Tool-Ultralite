@@ -127,3 +127,5 @@ Updated: 2026-12-27
 
 - Audio integration run [52045580923](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52045580923) compiled successfully on Windows. Its library suite reported 138 passed, 1 failed, 3 ignored; the actual decoded 60-frame flash/AAC pulse A/V sync test passed, as did independent audio configuration and timestamp-mixer tests.
 - The static fixture submitted two held video frames, but Media Foundation expanded them to 90 decoded frames at the nominal 60 fps over 1.5 seconds. The original assertion of exactly two decoded frames was not portable across encoder policies. Preserve the assertion of two submitted frames and verify positive decoded sample durations, strictly increasing presentation timestamps, unchanged luma and a 1.5-second decoded video end time plus AAC length. This does not claim that the eventual bitstream or hardware encoder remains variable frame rate; isolated performance and encoder selection are still required.
+
+- Applied the one exact Rustfmt correction from [52046493220](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52046493220); the static fixture's revised test still awaits execution.
