@@ -182,7 +182,10 @@ fn synthetic_window_live_60fps() {
         );
         // This is a real compositor test, not an assertion about MP4 metadata.
         // The release target is <1% missed frames at nominal 60 Hz.
-        assert!((9.5..=10.5).contains(&seconds), "Active duration: {seconds}s");
+        assert!(
+            (9.5..=10.5).contains(&seconds),
+            "Active duration: {seconds}s"
+        );
         assert!(
             delivered >= 59.4,
             "Real 60 FPS WGC target missed: {delivered:.2} FPS"

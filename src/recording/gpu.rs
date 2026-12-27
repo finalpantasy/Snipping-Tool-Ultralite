@@ -315,8 +315,9 @@ mod tests {
                 D3D11_BIND_RENDER_TARGET.0 as u32,
             )?;
             let mut writer =
-                H264Writer::create_gpu(&path, 1920, 1080, 60, false, converter.device())?;
+                H264Writer::create_gpu(&path, 1920, 1080, 60, true, converter.device())?;
             let mut bgra = vec![0u8; 1952 * 1096 * 4];
+            let mut pcm = [0i16; 800];
             let started = std::time::Instant::now();
             for n in 0..600 {
                 let due = started + std::time::Duration::from_nanos(n as u64 * 1_000_000_000 / 60);
@@ -325,7 +326,9 @@ mod tests {
                     let shade = if n % 30 == 0 { 48 } else { 224 };
                     for y in 8..1088 {
                         let start = (y * 1952 + 16) * 4;
-                        bgra[start..start + 1920 * 4].fill(shade);
+                        for pixel in bgra[start..start + 1920 * 4].as_chunks_mut::<4>().0 {
+                            *pixel = [shade, shade, shade, 255];
+                        }
                     }
                     unsafe {
                         converter.context.UpdateSubresource(
@@ -340,8 +343,21 @@ mod tests {
                 }
                 let nv12 = converter.convert_texture(&source)?;
                 writer.write_surface_at(&nv12, i64::from(n) * 10_000_000 / 60)?;
+                for (i, sample) in pcm.iter_mut().enumerate() {
+                    *sample = if (15..21).contains(&n) {
+                        if i % 48 < 24 {
+                            12_000
+                        } else {
+                            -12_000
+                        }
+                    } else {
+                        0
+                    };
+                }
+                writer.write_audio(&pcm)?;
             }
             assert_eq!(writer.frames_written(), 600);
+            assert_eq!(writer.audio_seconds_written(), Some(10.0));
             assert_eq!(writer.frames_dropped(), 0);
             writer.finish()?;
             eprintln!(
@@ -359,6 +375,19 @@ mod tests {
             assert!((30..90).contains(&decoded[0].2));
             assert!(decoded[20].2 > 180);
             assert!(decoded.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            let flash = decoded
+                .iter()
+                .find(|frame| frame.2 > 180)
+                .ok_or("GPU flash missing")?;
+            let (rate, channels, audio) = crate::recording::m4a::decode_pcm(&path)?;
+            assert_eq!((rate, channels), (48_000, 1));
+            assert!((audio.len() as f64 / f64::from(rate) - 10.0).abs() < 0.1);
+            let pulse = audio
+                .iter()
+                .position(|sample| sample.unsigned_abs() > 3000)
+                .ok_or("GPU AAC pulse missing")?;
+            let offset = pulse as f64 / f64::from(rate) - flash.0 as f64 / 10_000_000.0;
+            assert!(offset.abs() < 0.05, "GPU A/V offset: {offset}s");
             Ok::<(), String>(())
         })();
         let _ = std::fs::remove_file(&path);

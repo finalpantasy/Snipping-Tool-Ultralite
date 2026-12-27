@@ -1,5 +1,11 @@
 # Screen recording plan (0.4.0)
 
+## Contribution scope — updated 2026-12-27
+
+The user confirmed that the current draft PR should deliver a fully validated Windows **60 FPS screen recording feature first**, with a 30 FPS fallback, optional microphone/system sound, Pause/Resume, region/window/full-screen capture, safe MP4 finalization, and clipboard file delivery. Preserve the ultralight design and the screenshot/voice-note regressions. Require synthetic decode/A-V tests, isolated live frame-rate acceptance, GPU-path/encoder verification, packaging and review. A nominal MP4 frame-rate field alone is not sufficient.
+
+The remainder of the original 0.4.0 plan below (preview/trim, GIF export, Save As/upload, recording History and retention, voice-note recording bar, audio device selection/switching and pre-start meters) is explicitly deferred to later contributions. It is not a reason to expand this core PR or claim those capabilities are implemented. The broader plan remains as a backlog; version bump, publication and merging are separately authorized decisions for the maintainers. This draft uses 60 FPS by default rather than the original plan's 30 FPS default. The Windows capture indicator follows OS policy so older Windows versions can start the capture.
+
 Approved 2026-12-16 as the release after 0.3.32. **Status:** voice notes (stage 1) are built on branch feat/voice-notes-20261216: hotkey and tray start/stop, microphone and PC-sound switches in Settings > Windows, file copied to the clipboard, notification. Not yet: the floating recording bar with level meters, preview/trim, History entries, cleanup of old notes, and all video. Windows first. macOS later through ScreenCaptureKit and AVFoundation. Linux later through the system's GStreamer, or not at all; no bundled encoder.
 
 ## What the user gets
