@@ -34,6 +34,15 @@ fn frame_period_hns(fps: u32) -> i64 {
     HNS_PER_SECOND / i64::from(fps)
 }
 
+/// Assign a frame to a slot on the original capture timeline. A small early
+/// tolerance allows normal capture jitter (and integer timestamp rounding)
+/// without accepting two frames in a slot or resetting the cadence after a
+/// slightly early frame.
+fn frame_slot(timestamp: i64, fps: u32) -> u128 {
+    let tolerance = (frame_period_hns(fps) / 8).min(20_000);
+    (timestamp.max(0) as u128 + tolerance as u128) * u128::from(fps) / HNS_PER_SECOND as u128
+}
+
 /// Writes a timestamped H.264 MP4. The last sample is held until the next
 /// timestamp so its duration, including the final quiet interval, is correct.
 pub struct H264Writer {
@@ -176,12 +185,11 @@ impl H264Writer {
         let origin = *self.first_timestamp.get_or_insert(capture_time_hns);
         let timestamp = capture_time_hns.saturating_sub(origin);
         if let Some(last) = self.last_timestamp {
-            let delta = timestamp.saturating_sub(last);
-            if delta < frame_period_hns(self.fps) {
+            if timestamp <= last || frame_slot(timestamp, self.fps) <= frame_slot(last, self.fps) {
                 self.dropped_frames += 1;
                 return Ok(());
             }
-            self.flush_pending(delta)?;
+            self.flush_pending(timestamp - last)?;
         }
         let buffer = unsafe { MFCreateMemoryBuffer(pixels.len() as u32) }
             .map_err(|e| format!("Cannot allocate video frame: {e}"))?;
@@ -325,6 +333,19 @@ mod tests {
     }
 
     #[test]
+    fn cadence_uses_the_original_clock_instead_of_accumulating_jitter() {
+        // 60 Hz capture timestamps may arrive a fraction of a millisecond
+        // early. A last-frame delta limiter would reject these frames.
+        let timestamps = [0, 165_000, 332_000, 499_000, 666_000, 832_000];
+        let slots = timestamps.map(|time| frame_slot(time, 60));
+        assert_eq!(slots, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(frame_slot(100_000, 60), 0);
+        assert_eq!(frame_slot(200_000, 60), 1);
+        assert_eq!(frame_slot(10_000_000, 60), 60);
+        assert_eq!(frame_slot(10_000_000, 30), 30);
+    }
+
+    #[test]
     fn writer_drops_early_frames_and_keeps_capture_gaps() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
         let path = std::env::temp_dir().join(format!("stul-video-vfr-{}.mp4", std::process::id()));
@@ -347,6 +368,33 @@ mod tests {
         unsafe { CoUninitialize() };
         result.unwrap();
     }
+    #[test]
+    fn accepts_jittered_60fps_frames_without_changing_their_timestamps() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let path =
+            std::env::temp_dir().join(format!("stul-video-jitter-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = (|| {
+            let mut writer = H264Writer::create(&path, 64, 64, 60)?;
+            let frame = vec![128u8; 64 * 64 * 4];
+            for timestamp in [0, 165_000, 332_000, 499_000, 666_000, 832_000] {
+                writer.write_bgra_at(&frame, 1_000_000 + timestamp)?;
+            }
+            // Repeated and out-of-order timestamps must never reach the encoder.
+            writer.write_bgra_at(&frame, 1_832_000)?;
+            writer.write_bgra_at(&frame, 1_666_000)?;
+            assert_eq!(writer.frames_written(), 6);
+            assert_eq!(writer.frames_dropped(), 2);
+            writer.finish_at(1_000_000)?;
+            let metadata = inspect_mp4(&path)?;
+            assert_eq!(metadata.frames, 6);
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        unsafe { CoUninitialize() };
+        result.unwrap();
+    }
+
     #[test]
     fn writes_a_finalized_60fps_mp4() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
