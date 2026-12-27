@@ -300,8 +300,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let result = (|| {
-            let (device, _) = windows_capture::d3d11::create_d3d_device()
-                .map_err(|e| e.to_string())?;
+            let (device, _) =
+                windows_capture::d3d11::create_d3d_device().map_err(|e| e.to_string())?;
             let raw = windows_core_capture::Interface::as_raw(&device);
             let device = unsafe { ID3D11Device::from_raw_borrowed(&raw) }
                 .ok_or("D3D11 test device missing")?
@@ -314,17 +314,13 @@ mod tests {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 D3D11_BIND_RENDER_TARGET.0 as u32,
             )?;
-            let mut writer = H264Writer::create_gpu(
-                &path,
-                1920,
-                1080,
-                60,
-                false,
-                converter.device(),
-            )?;
+            let mut writer =
+                H264Writer::create_gpu(&path, 1920, 1080, 60, false, converter.device())?;
             let mut bgra = vec![0u8; 1952 * 1096 * 4];
             let started = std::time::Instant::now();
-            for n in 0..120 {
+            for n in 0..600 {
+                let due = started + std::time::Duration::from_nanos(n as u64 * 1_000_000_000 / 60);
+                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
                 if n % 15 == 0 {
                     let shade = if n % 30 == 0 { 48 } else { 224 };
                     for y in 8..1088 {
@@ -345,21 +341,21 @@ mod tests {
                 let nv12 = converter.convert_texture(&source)?;
                 writer.write_surface_at(&nv12, i64::from(n) * 10_000_000 / 60)?;
             }
-            assert_eq!(writer.frames_written(), 120);
+            assert_eq!(writer.frames_written(), 600);
             assert_eq!(writer.frames_dropped(), 0);
             writer.finish()?;
             eprintln!(
-                "GPU 1080p60 encode: 120 frames in {:.2}s",
+                "GPU 1080p60 paced encode: 600 frames in {:.2}s",
                 started.elapsed().as_secs_f64()
             );
             let metadata = inspect_mp4(&path)?;
             assert_eq!(
                 (metadata.width, metadata.height, metadata.frames),
-                (1920, 1080, 120)
+                (1920, 1080, 600)
             );
             assert_eq!((metadata.fps_numerator, metadata.fps_denominator), (60, 1));
             let decoded = crate::recording::video::tests::read_decoded_frames(&path)?;
-            assert_eq!(decoded.len(), 120);
+            assert_eq!(decoded.len(), 600);
             assert!((30..90).contains(&decoded[0].2));
             assert!(decoded[20].2 > 180);
             assert!(decoded.windows(2).all(|pair| pair[0].0 < pair[1].0));

@@ -361,9 +361,8 @@ impl H264Writer {
         if !self.should_read_frame(capture_time_hns)? {
             return Ok(());
         }
-        let buffer =
-            unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, surface, 0, false) }
-                .map_err(|e| format!("Cannot attach NV12 texture: {e}"))?;
+        let buffer = unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, surface, 0, false) }
+            .map_err(|e| format!("Cannot attach NV12 texture: {e}"))?;
         let length = unsafe { buffer.GetMaxLength() }
             .map_err(|e| format!("Cannot get NV12 texture size: {e}"))?;
         unsafe { buffer.SetCurrentLength(length) }

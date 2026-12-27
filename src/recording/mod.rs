@@ -42,6 +42,8 @@ pub fn new_voice_note_path(dir: &std::path::Path) -> PathBuf {
 
 #[cfg(windows)]
 mod gpu;
+#[cfg(all(windows, test))]
+mod live_ci;
 #[cfg(windows)]
 pub mod video;
 /// Outcome metadata for a finalized video capture.
@@ -51,6 +53,14 @@ pub struct VideoCaptureResult {
     pub stopped_for_low_disk: bool,
     /// Disk-space monitoring failed during capture; recording was stopped safely.
     pub disk_check_failed: bool,
+    /// Unique capture frames submitted, excluding static repeats.
+    pub capture_frames: u64,
+    /// Source frames intentionally rejected by the target-cadence limiter.
+    pub rate_limited_frames: u64,
+    /// Final active video presentation duration (100-nanosecond units).
+    pub active_duration_hns: i64,
+    /// Whether GPU NV12 surfaces were submitted instead of BGRA readback.
+    pub gpu_surfaces: bool,
 }
 
 #[cfg(windows)]

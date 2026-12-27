@@ -37,6 +37,15 @@ jobs:
           path: target/recording-probe/recording-probe.exe
           retention-days: 1
           if-no-files-found: error
+      # Only the disposable hosted runner may create a synthetic window.
+      # This diagnostic cannot verify a real user's GPU and may lack WGC.
+      - name: Isolated native recording acceptance
+        if: github.event_name == 'push' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          STUL_CI_WINDOW_PROBE: "1"
+        run: cargo test --locked --lib synthetic_window_live_60fps -- --ignored --nocapture
       - run: cargo clippy --locked --all-targets
       - shell: pwsh
         run: ./scripts/Test-CurrentUserIntegration.ps1

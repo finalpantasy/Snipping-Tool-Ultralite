@@ -258,15 +258,12 @@ struct MonitorRecording {
     path: PathBuf,
     fps: u32,
     geometry: Option<FrameGeometry>,
-    finalized: bool,
+    capture_frames: u64,
     scratch: Vec<u8>,
 }
 
 impl MonitorRecording {
-    fn finish(&mut self, stop_hns: i64) -> Result<(), String> {
-        if self.finalized {
-            return Ok(());
-        }
+    fn finish(&mut self, stop_hns: i64) -> Result<VideoCaptureResult, String> {
         let writer = self.writer.take().ok_or("No video frames were captured")?;
         let frames = writer.0.frames_written();
         let dropped = writer.0.frames_dropped();
@@ -277,10 +274,19 @@ impl MonitorRecording {
             .control
             .snapshot()
             .active_duration(self.origin_hns.unwrap_or(stop_hns), stop_hns);
+        let duration = writer.0.final_duration_hns(duration);
         writer.0.finish_at(duration)?;
-        self.finalized = true;
-        tracing::info!("Screen recording finalized: {frames} frames, {dropped} rate-limited");
-        Ok(())
+        tracing::info!(
+            "Screen recording finalized: {} captured frames, {frames} submitted, {dropped} rate-limited, {duration} hns, GPU surfaces={}",
+            self.capture_frames, self.gpu.is_some()
+        );
+        Ok(VideoCaptureResult {
+            capture_frames: self.capture_frames,
+            rate_limited_frames: dropped,
+            active_duration_hns: duration,
+            gpu_surfaces: self.gpu.is_some(),
+            ..Default::default()
+        })
     }
 }
 
@@ -359,7 +365,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             path,
             fps,
             geometry,
-            finalized: false,
+            capture_frames: 0,
             scratch: Vec::new(),
         })
     }
@@ -433,6 +439,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                     self.gpu = Some(gpu);
                     self.writer = Some(SerializedWriter(writer));
                     self.origin_hns = Some(timestamp);
+                    self.capture_frames += 1;
                     self.control.mark_ready();
                     return Ok(());
                 }
@@ -475,6 +482,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                 .0
                 .write_surface_at(&surface, mapped_timestamp)
                 .map_err(std::io::Error::other)?;
+            self.capture_frames += 1;
             self.control.mark_ready();
             return Ok(());
         }
@@ -494,6 +502,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             .0
             .write_bgra_at(pixels, mapped_timestamp)
             .map_err(std::io::Error::other)?;
+        self.capture_frames += 1;
         self.control.mark_ready();
         Ok(())
     }
@@ -798,17 +807,20 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         }
         handler.finish(stop_hns)
     })();
-    if let Err(error) = finish_result {
-        // Drop the sink before unlinking the incomplete MP4.
-        drop(callback.lock().writer.take());
-        drop(callback);
-        let _ = std::fs::remove_file(&path);
-        return Err(error);
+    match finish_result {
+        Ok(mut result) => {
+            result.stopped_for_low_disk = stopped_for_low_disk;
+            result.disk_check_failed = disk_check_failed;
+            Ok(result)
+        }
+        Err(error) => {
+            // Drop the sink before unlinking the incomplete MP4.
+            drop(callback.lock().writer.take());
+            drop(callback);
+            let _ = std::fs::remove_file(&path);
+            Err(error)
+        }
     }
-    Ok(VideoCaptureResult {
-        stopped_for_low_disk,
-        disk_check_failed,
-    })
 }
 
 #[cfg(test)]
