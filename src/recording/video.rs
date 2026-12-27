@@ -480,9 +480,9 @@ mod tests {
         result.unwrap();
     }
 
-    /// Decode NV12 frames and return presentation timestamps plus a luma
-    /// sample. The fixture is flat gray, so the first pixel is sufficient.
-    fn read_decoded_frames(path: &Path) -> Result<Vec<(i64, u8)>, String> {
+    /// Decode NV12 frames and return presentation timestamps, sample
+    /// durations, and luma. The fixtures are flat, so one pixel is sufficient.
+    fn read_decoded_frames(path: &Path) -> Result<Vec<(i64, i64, u8)>, String> {
         let _platform = Platform::start()?;
         let fail = |e: windows::core::Error| format!("Cannot decode MP4: {e}");
         let reader = unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None) }
@@ -526,7 +526,12 @@ mod tests {
                     None
                 };
                 unsafe { buffer.Unlock() }.map_err(fail)?;
-                frames.push((timestamp, luma.ok_or("Decoded video frame is empty")?));
+                let duration = unsafe { sample.GetSampleDuration() }.map_err(fail)?;
+                frames.push((
+                    timestamp,
+                    duration,
+                    luma.ok_or("Decoded video frame is empty")?,
+                ));
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 break;
@@ -573,7 +578,7 @@ mod tests {
             assert_eq!(video.len(), 60);
             let flash_time = video
                 .iter()
-                .find(|(_, luma)| *luma > 180)
+                .find(|(_, _, luma)| *luma > 180)
                 .ok_or("Decoded flash is missing")?
                 .0 as f64
                 / HNS_PER_SECOND as f64;
@@ -619,8 +624,20 @@ mod tests {
             assert_eq!(writer.final_duration_hns(15_000_000), 15_000_000);
             writer.finish_at(15_000_000)?;
             let video = read_decoded_frames(&path)?;
-            assert_eq!(video.len(), 2);
-            assert!(video.iter().all(|(_, luma)| *luma > 50 && *luma < 200));
+            // The writer submitted two frames. Some Media Foundation encoders
+            // expand long-duration inputs to nominal 60 fps (90 decoded
+            // frames here); others preserve variable-duration samples.
+            // Verify the displayed content and absolute presentation duration
+            // instead of requiring a particular encoder's expansion policy.
+            assert!((2..=91).contains(&video.len()));
+            assert!(video.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            assert!(video.iter().all(|(_, duration, luma)| *duration > 0 && *luma > 50 && *luma < 200));
+            let (last_time, last_duration, _) = *video.last().ok_or("Decoded video is empty")?;
+            let end = last_time.saturating_add(last_duration);
+            assert!(
+                (end - 15_000_000).abs() <= frame_period_hns(60) * 2,
+                "static video presentation duration: {end} hns"
+            );
             let (rate, channels, audio) = super::super::m4a::decode_pcm(&path)?;
             assert_eq!((rate, channels), (SAMPLE_RATE, 1));
             assert!((audio.len() as f64 / f64::from(rate) - 1.5).abs() < 0.1);

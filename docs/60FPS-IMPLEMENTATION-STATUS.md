@@ -122,3 +122,8 @@ Updated: 2026-12-27
 - Still required: real isolated recording control/affinity/resume/level-meter tests (including a static scene on resume), live source-device selection or switching, GPU NV12 and actual encoder verification, preview/trim/GIF/History/retention, and final packaging plus short performance acceptance.
 
 - The first pause/bar CI [52046240268](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52046240268) stopped at rustfmt before Windows compilation. Applied all 31 exact formatter hunks against their original source context. Full combined-branch tests remain required.
+
+### Audio fixture result and correction
+
+- Audio integration run [52045580923](https://github.com/s66ql/Snipping-Tool-Ultralite/actions/runs/52045580923) compiled successfully on Windows. Its library suite reported 138 passed, 1 failed, 3 ignored; the actual decoded 60-frame flash/AAC pulse A/V sync test passed, as did independent audio configuration and timestamp-mixer tests.
+- The static fixture submitted two held video frames, but Media Foundation expanded them to 90 decoded frames at the nominal 60 fps over 1.5 seconds. The original assertion of exactly two decoded frames was not portable across encoder policies. Preserve the assertion of two submitted frames and verify positive decoded sample durations, strictly increasing presentation timestamps, unchanged luma and a 1.5-second decoded video end time plus AAC length. This does not claim that the eventual bitstream or hardware encoder remains variable frame rate; isolated performance and encoder selection are still required.
