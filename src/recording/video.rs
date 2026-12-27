@@ -650,6 +650,46 @@ mod tests {
         result.unwrap();
     }
 
+    /// Full-HD synthetic playback test: never reads a desktop, camera or
+    /// microphone. Timing is reported, not asserted on shared CI hardware.
+    #[test]
+    fn decodes_two_seconds_of_1080p60_motion() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let path =
+            std::env::temp_dir().join(format!("stul-video-1080p60-{}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = (|| {
+            let started = std::time::Instant::now();
+            let mut writer = H264Writer::create(&path, 1920, 1080, 60)?;
+            let mut frame = vec![0u8; 1920 * 1080 * 4];
+            for n in 0..120 {
+                let level = if n % 30 < 15 { 32 } else { 224 };
+                frame.fill(level);
+                writer.write_bgra(&frame)?;
+            }
+            assert_eq!(writer.frames_written(), 120);
+            assert_eq!(writer.frames_dropped(), 0);
+            writer.finish()?;
+            let elapsed = started.elapsed().as_secs_f64();
+            eprintln!("Synthetic 1080p60 encode: 120 frames in {elapsed:.2}s");
+            let metadata = inspect_mp4(&path)?;
+            assert_eq!((metadata.width, metadata.height), (1920, 1080));
+            assert_eq!((metadata.fps_numerator, metadata.fps_denominator), (60, 1));
+            assert_eq!(metadata.frames, 120);
+            let decoded = read_decoded_frames(&path)?;
+            assert_eq!(decoded.len(), 120);
+            assert!(decoded.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            assert!(decoded[0].2 < 80);
+            assert!(decoded[20].2 > 180);
+            let (last, duration, _) = decoded[119];
+            assert!((last + duration - 2 * HNS_PER_SECOND).abs() <= frame_period_hns(60));
+            Ok::<(), String>(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        unsafe { CoUninitialize() };
+        result.unwrap();
+    }
+
     #[test]
     fn writes_a_finalized_60fps_mp4() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();

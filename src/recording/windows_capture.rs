@@ -654,11 +654,15 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     let mut audio = VideoAudio::open(sources)?;
     let settings = Settings::new(
         item,
-        CursorCaptureSettings::WithCursor,
-        DrawBorderSettings::WithoutBorder,
+        // Keep the OS's capture indicators and default cursor behavior. Newer
+        // optional properties fail outright on older Windows builds. Software
+        // timestamp pacing already limits readback to the requested FPS; an
+        // extra OS minimum interval can discard frames near the refresh edge.
+        CursorCaptureSettings::Default,
+        DrawBorderSettings::Default,
         SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps))),
-        DirtyRegionSettings::ReportAndRender,
+        MinimumUpdateIntervalSettings::Default,
+        DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
         (
             path.clone(),
@@ -682,7 +686,15 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     let mut disk_check_failed = false;
     let mut last_disk_check = Instant::now();
     let mut failure = None;
+    let started = Instant::now();
     while !control.stopped() && !capture.is_finished() {
+        if !control.ready() && started.elapsed() >= Duration::from_secs(10) {
+            failure = Some(
+                "Windows did not deliver the first recording frame within 10 seconds".into(),
+            );
+            control.request_stop();
+            break;
+        }
         let tick = (|| {
             if let Some(audio) = &mut audio {
                 let (mic, pc) = audio.drain()?;
