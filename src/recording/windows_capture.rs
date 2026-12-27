@@ -1,4 +1,4 @@
-//! Live Windows Graphics Capture source for video recording.
+//! Live Windows Graphics Capture source for monitor and window recording.
 
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -13,13 +13,23 @@ use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+    GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
+use windows_capture::window::Window;
 
 use super::video::H264Writer;
 use super::VideoCaptureResult;
 use crate::capture::ScreenRect;
 use crate::i18n::trf;
+use crate::window_detect::WindowCandidate;
+
+/// The selection preserves a window identity rather than cropping its
+/// screen coordinates when the user chooses Window mode.
+#[derive(Debug, Clone, Copy)]
+pub enum RecordingTarget {
+    Region(ScreenRect),
+    Window(WindowCandidate),
+}
 
 type CaptureError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -43,8 +53,8 @@ impl Drop for ComApartment {
 // The handler is created and called on the capture worker. CaptureControl joins
 // that worker before the coordinator finalizes the writer through its callback.
 struct ThreadAffineWriter(H264Writer);
-// SAFETY: the writer is only accessed under the handler mutex; finalization is
-// performed after CaptureControl::stop has joined the callback thread.
+// SAFETY: the writer is accessed under the handler mutex and finalized on
+// the capture worker on close, or on the coordinator after the worker joins.
 unsafe impl Send for ThreadAffineWriter {}
 const START_MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const STOP_FREE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -72,17 +82,19 @@ fn free_space_bytes(path: &Path) -> Result<u64, String> {
 struct MonitorRecording {
     writer: Option<ThreadAffineWriter>,
     first_frame_at: Option<Instant>,
-    width: u32,
-    height: u32,
-    crop: CropRegion,
+    path: PathBuf,
+    fps: u32,
+    geometry: Option<FrameGeometry>,
+    finalized: bool,
     scratch: Vec<u8>,
 }
 
 impl MonitorRecording {
     fn finish(&mut self) -> Result<(), String> {
-        let Some(writer) = self.writer.take() else {
+        if self.finalized {
             return Ok(());
-        };
+        }
+        let writer = self.writer.take().ok_or("No video frames were captured")?;
         let frames = writer.0.frames_written();
         let dropped = writer.0.frames_dropped();
         let duration = self
@@ -90,9 +102,17 @@ impl MonitorRecording {
             .map(|start| (start.elapsed().as_nanos() / 100) as i64)
             .unwrap_or(0);
         writer.0.finish_at(duration)?;
+        self.finalized = true;
         tracing::info!("Screen recording finalized: {frames} frames, {dropped} rate-limited");
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+struct FrameGeometry {
+    width: u32,
+    height: u32,
+    crop: CropRegion,
 }
 
 #[derive(Clone, Copy)]
@@ -133,25 +153,25 @@ impl CropRegion {
 }
 
 impl GraphicsCaptureApiHandler for MonitorRecording {
-    type Flags = (PathBuf, u32, u32, u32, CropRegion);
+    type Flags = (PathBuf, u32, Option<FrameGeometry>);
     type Error = CaptureError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let (path, fps, width, height, crop) = ctx.flags;
-        // H.264 4:2:0 encoders require even dimensions. Crop only the far
-        // right column / bottom row when a display reports an odd mode.
-        let encoded_width = crop.width & !1;
-        let encoded_height = crop.height & !1;
-        crop.even_bounds(width, height).map_err(std::io::Error::other)?;
-        let writer = H264Writer::create(&path, encoded_width, encoded_height, fps)
-            .map(ThreadAffineWriter)
-            .map_err(std::io::Error::other)?;
+        let (path, fps, geometry) = ctx.flags;
+        // Window frame dimensions must come from WGC's first frame, not
+        // GetWindowRect (which may include invisible resize borders).
+        if let Some(g) = geometry {
+            g.crop
+                .even_bounds(g.width, g.height)
+                .map_err(std::io::Error::other)?;
+        }
         Ok(Self {
-            writer: Some(writer),
+            writer: None,
             first_frame_at: None,
-            width,
-            height,
-            crop,
+            path,
+            fps,
+            geometry,
+            finalized: false,
             scratch: Vec::new(),
         })
     }
@@ -161,17 +181,40 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         frame: &mut Frame,
         _control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        if frame.width() != self.width || frame.height() != self.height {
+        let (width, height) = (frame.width(), frame.height());
+        let geometry = *self.geometry.get_or_insert_with(|| FrameGeometry {
+            width,
+            height,
+            crop: CropRegion {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+        });
+        if width != geometry.width || height != geometry.height {
             return Err(std::io::Error::other(format!(
-                "Display size changed during recording ({}x{} to {}x{})",
-                self.width,
-                self.height,
-                frame.width(),
-                frame.height()
+                "Capture size changed during recording ({}x{} to {}x{})",
+                geometry.width, geometry.height, width, height
             ))
             .into());
         }
         let timestamp = frame.timestamp()?.Duration;
+        self.first_frame_at.get_or_insert_with(Instant::now);
+        if self.writer.is_none() {
+            geometry
+                .crop
+                .even_bounds(width, height)
+                .map_err(std::io::Error::other)?;
+            let writer = H264Writer::create(
+                &self.path,
+                geometry.crop.width & !1,
+                geometry.crop.height & !1,
+                self.fps,
+            )
+            .map_err(std::io::Error::other)?;
+            self.writer = Some(ThreadAffineWriter(writer));
+        }
         let writer = self
             .writer
             .as_mut()
@@ -185,12 +228,11 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         {
             return Ok(());
         }
-        self.first_frame_at.get_or_insert_with(Instant::now);
-        let (left, top, right, bottom) = self
+        let (left, top, right, bottom) = geometry
             .crop
-            .even_bounds(self.width, self.height)
+            .even_bounds(width, height)
             .map_err(std::io::Error::other)?;
-        let buffer = if left == 0 && top == 0 && right == self.width && bottom == self.height {
+        let buffer = if left == 0 && top == 0 && right == width && bottom == height {
             frame.buffer()?
         } else {
             // windows-capture 2.0.1 uses D3D11 CopySubresourceRegion into
@@ -300,6 +342,34 @@ fn crop_for_region(bounds: ScreenRect, region: ScreenRect) -> Result<CropRegion,
     })
 }
 
+/// Start a recording for the selected monitor region or exact window.
+pub fn record_target(
+    path: PathBuf,
+    fps: u32,
+    stop: Arc<AtomicBool>,
+    target: RecordingTarget,
+) -> Result<VideoCaptureResult, String> {
+    match target {
+        RecordingTarget::Region(region) => record_monitor_region(path, fps, stop, region),
+        RecordingTarget::Window(candidate) => {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow};
+            let hwnd = HWND(candidate.hwnd as *mut std::ffi::c_void);
+            if !unsafe { IsWindow(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+                return Err("The selected window is no longer available".into());
+            }
+            let window = Window::from_raw_hwnd(hwnd.0);
+            let process_id = window
+                .process_id()
+                .map_err(|e| format!("Selected window no longer exists: {e}"))?;
+            if process_id != candidate.process_id || !window.is_valid() {
+                return Err("The selected window is no longer available".into());
+            }
+            record_item(path, fps, stop, window, None)
+        }
+    }
+}
+
 fn record_monitor(
     path: PathBuf,
     fps: u32,
@@ -307,6 +377,31 @@ fn record_monitor(
     monitor: Monitor,
     bounds: ScreenRect,
     region: ScreenRect,
+) -> Result<VideoCaptureResult, String> {
+    let width = monitor
+        .width()
+        .map_err(|e| format!("Cannot read monitor width: {e}"))?;
+    let height = monitor
+        .height()
+        .map_err(|e| format!("Cannot read monitor height: {e}"))?;
+    if width == 0 || height == 0 || width != bounds.width || height != bounds.height {
+        return Err("Monitor dimensions changed or could not be read".into());
+    }
+    let crop = crop_for_region(bounds, region)?;
+    let geometry = FrameGeometry {
+        width,
+        height,
+        crop,
+    };
+    record_item(path, fps, stop, monitor, Some(geometry))
+}
+
+fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
+    path: PathBuf,
+    fps: u32,
+    stop: Arc<AtomicBool>,
+    item: T,
+    geometry: Option<FrameGeometry>,
 ) -> Result<VideoCaptureResult, String> {
     let _com = ComApartment::initialize()?;
     let initial_free = free_space_bytes(&path)?;
@@ -320,25 +415,15 @@ fn record_monitor(
     if !(1..=120).contains(&fps) {
         return Err("Frame rate must be between 1 and 120 FPS".into());
     }
-    let width = monitor
-        .width()
-        .map_err(|e| format!("Cannot read monitor width: {e}"))?;
-    let height = monitor
-        .height()
-        .map_err(|e| format!("Cannot read monitor height: {e}"))?;
-    if width == 0 || height == 0 || width != bounds.width || height != bounds.height {
-        return Err("Monitor dimensions changed or could not be read".into());
-    }
-    let crop = crop_for_region(bounds, region)?;
     let settings = Settings::new(
-        monitor,
+        item,
         CursorCaptureSettings::WithCursor,
         DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps))),
         DirtyRegionSettings::ReportAndRender,
         ColorFormat::Bgra8,
-        (path.clone(), fps, width, height, crop),
+        (path.clone(), fps, geometry),
     );
     let capture = match MonitorRecording::start_free_threaded(settings) {
         Ok(capture) => capture,

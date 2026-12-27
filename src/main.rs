@@ -151,7 +151,9 @@ enum UserEvent {
         >,
     ),
     #[cfg(windows)]
-    VideoSelectionReady(Result<Option<capture::ScreenRect>, String>),
+    VideoSelectionReady(
+        Result<Option<snipping_tool_ul::recording::windows_capture::RecordingTarget>, String>,
+    ),
     IntegrationReady(Result<String, String>),
     /// The weekly update check finished; Some when a newer release exists.
     UpdateChecked(Option<snipping_tool_ul::update_check::Release>),
@@ -279,7 +281,7 @@ struct App {
     #[cfg(windows)]
     video_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(windows)]
-    video_pending_region: Option<capture::ScreenRect>,
+    video_pending_target: Option<snipping_tool_ul::recording::windows_capture::RecordingTarget>,
     #[cfg(windows)]
     exit_after_video: bool,
     /// The last snip's area in desktop pixels, for the repeat shortcut.
@@ -399,7 +401,7 @@ impl App {
             #[cfg(windows)]
             video_stop: None,
             #[cfg(windows)]
-            video_pending_region: None,
+            video_pending_target: None,
             #[cfg(windows)]
             exit_after_video: false,
             last_region: None,
@@ -986,6 +988,7 @@ impl App {
     /// Select recording coordinates with the existing frozen-desktop picker.
     #[cfg(windows)]
     fn start_video_selection(&mut self) {
+        use snipping_tool_ul::recording::windows_capture::RecordingTarget;
         if self.picker_active || self.countdown.is_some() || self.capture_at.is_some() {
             return;
         }
@@ -1011,19 +1014,34 @@ impl App {
                 }
                 if matches!(mode, CaptureMode::FullScreen) {
                     return snipping_tool_ul::recording::windows_capture::full_screen_region()
-                        .map(Some);
+                        .map(|region| Some(RecordingTarget::Region(region)));
                 }
-                let windows = if matches!(mode, CaptureMode::Window) {
-                    snipping_tool_ul::window_detect::enumerate_window_rects()
+                let candidates = if matches!(mode, CaptureMode::Window) {
+                    window_detect::enumerate_window_candidates()
                 } else {
                     Vec::new()
                 };
                 let snapshot =
                     frozen.insert(capture::capture_frozen_desktop().map_err(|e| e.to_string())?);
                 match mode {
-                    CaptureMode::Region => snipping_tool_ul::region_picker::select_region(snapshot),
+                    CaptureMode::Region => snipping_tool_ul::region_picker::select_region(snapshot)
+                        .map(|region| region.map(RecordingTarget::Region)),
                     CaptureMode::Window => {
-                        snipping_tool_ul::region_picker::select_window(snapshot, &windows)
+                        let rects: Vec<_> =
+                            candidates.iter().map(|candidate| candidate.rect).collect();
+                        let selected =
+                            snipping_tool_ul::region_picker::select_window(snapshot, &rects)?;
+                        selected
+                            .map(|region| {
+                                window_detect::candidate_for_selection(
+                                    &candidates,
+                                    region,
+                                    snapshot.bounds(),
+                                )
+                                .map(RecordingTarget::Window)
+                                .ok_or_else(|| "Selected window is no longer available".into())
+                            })
+                            .transpose()
                     }
                     CaptureMode::FullScreen => unreachable!("full screen handled before snapshot"),
                 }
@@ -1059,7 +1077,7 @@ impl App {
     fn toggle_video_recording(&mut self, event_loop: &ActiveEventLoop) {
         use std::sync::atomic::Ordering;
 
-        if self.video_pending_region.is_some() {
+        if self.video_pending_target.is_some() {
             self.cancel_countdown(event_loop);
             return;
         }
@@ -1091,7 +1109,7 @@ impl App {
     fn start_video_recording(
         &mut self,
         event_loop: &ActiveEventLoop,
-        region: snipping_tool_ul::capture::ScreenRect,
+        target: snipping_tool_ul::recording::windows_capture::RecordingTarget,
     ) {
         use snipping_tool_ul::recording;
         use std::sync::atomic::AtomicBool;
@@ -1128,11 +1146,11 @@ impl App {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                recording::windows_capture::record_monitor_region(
+                recording::windows_capture::record_target(
                     partial_path.clone(),
                     fps,
                     stop,
-                    region,
+                    target,
                 )
                 .and_then(|capture_result| {
                     if let Err(error) = std::fs::rename(&partial_path, &path) {
@@ -1241,7 +1259,7 @@ impl App {
     #[cfg(windows)]
     fn toggle_voice_note(&mut self) {
         use snipping_tool_ul::recording::{self, voice};
-        if self.video_recording() || self.video_pending_region.is_some() || self.picker_active {
+        if self.video_recording() || self.video_pending_target.is_some() || self.picker_active {
             let _ = Notification::new()
                 .summary(tr("Voice note not started"))
                 .body(tr("Stop the screen recording first."))
@@ -1416,7 +1434,7 @@ impl App {
     fn cancel_countdown(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(windows)]
         {
-            self.video_pending_region = None;
+            self.video_pending_target = None;
         }
         self.countdown = None;
         self.capture_at = None;
@@ -1479,7 +1497,7 @@ impl App {
     /// countdown or a hidden window), so let DWM present that first.
     fn start_capture(&mut self, _event_loop: &ActiveEventLoop, flush: bool) {
         #[cfg(windows)]
-        if self.video_pending_region.is_some() {
+        if self.video_pending_target.is_some() {
             return;
         }
         if self.picker_active {
@@ -3349,11 +3367,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::VideoSelectionReady(result) => {
                 self.picker_active = false;
                 match result {
-                    Ok(Some(region)) => {
+                    Ok(Some(target)) => {
                         if self.delay_seconds > 0 {
                             self.countdown = Countdown::start(event_loop, self.delay_seconds);
                             if self.countdown.is_some() {
-                                self.video_pending_region = Some(region);
+                                self.video_pending_target = Some(target);
                             } else {
                                 let _ = Notification::new()
                                     .summary(tr("Screen recording not started"))
@@ -3363,7 +3381,7 @@ impl ApplicationHandler<UserEvent> for App {
                                 self.cancel_countdown(event_loop);
                             }
                         } else {
-                            self.start_video_recording(event_loop, region);
+                            self.start_video_recording(event_loop, target);
                         }
                     }
                     Ok(None) => {
@@ -5544,8 +5562,8 @@ impl ApplicationHandler<UserEvent> for App {
             if Instant::now() >= capture_time {
                 self.capture_at = None;
                 #[cfg(windows)]
-                if let Some(region) = self.video_pending_region.take() {
-                    self.start_video_recording(event_loop, region);
+                if let Some(target) = self.video_pending_target.take() {
+                    self.start_video_recording(event_loop, target);
                 } else {
                     self.trigger_capture(event_loop);
                 }

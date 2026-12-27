@@ -7,9 +7,18 @@
 /// A screen-space rectangle: (x, y, width, height).
 pub type WinRect = (i32, i32, i32, i32);
 
-/// Return visible window rects in Z-order (front-to-back).
+/// A selectable top-level window, preserving its identity for live capture.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+pub struct WindowCandidate {
+    pub rect: WinRect,
+    pub hwnd: usize,
+    pub process_id: u32,
+}
+
+/// Return visible windows in Z-order (front-to-back).
 #[cfg(target_os = "windows")]
-pub fn enumerate_window_rects() -> Vec<WinRect> {
+pub fn enumerate_window_candidates() -> Vec<WindowCandidate> {
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -19,8 +28,8 @@ pub fn enumerate_window_rects() -> Vec<WinRect> {
     unsafe extern "system" fn enum_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // SAFETY: EnumWindows invokes this callback synchronously on the calling
         // thread, so the mutable reference is unique for the duration of the call.
-        // The pointer originates from a live `&mut Vec<WinRect>` in `enumerate_window_rects`.
-        let rects = &mut *(lparam.0 as *mut Vec<WinRect>);
+        // The pointer originates from a live &mut Vec<WindowCandidate>.
+        let rects = &mut *(lparam.0 as *mut Vec<WindowCandidate>);
 
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -30,7 +39,7 @@ pub fn enumerate_window_rects() -> Vec<WinRect> {
             // Skip our own windows (overlay, pins, settings, history) by PID.
             let mut pid: u32 = 0;
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == std::process::id() {
+            if pid == 0 || pid == std::process::id() {
                 return BOOL(1);
             }
 
@@ -64,23 +73,59 @@ pub fn enumerate_window_rects() -> Vec<WinRect> {
             let h = rect.bottom - rect.top;
             // Skip tiny/invisible windows
             if w > 1 && h > 1 {
-                rects.push((rect.left, rect.top, w, h));
+                rects.push(WindowCandidate {
+                    rect: (rect.left, rect.top, w, h),
+                    hwnd: hwnd.0 as usize,
+                    process_id: pid,
+                });
             }
         }
 
         BOOL(1) // continue enumeration
     }
 
-    let mut rects: Vec<WinRect> = Vec::new();
+    let mut rects: Vec<WindowCandidate> = Vec::new();
 
     unsafe {
         let _ = EnumWindows(
             Some(enum_callback),
-            LPARAM(&mut rects as *mut Vec<WinRect> as isize),
+            LPARAM(&mut rects as *mut Vec<WindowCandidate> as isize),
         );
     }
 
     rects
+}
+
+/// Return visible window rectangles for the still-snip picker.
+#[cfg(windows)]
+pub fn enumerate_window_rects() -> Vec<WinRect> {
+    enumerate_window_candidates()
+        .into_iter()
+        .map(|candidate| candidate.rect)
+        .collect()
+}
+
+/// Match the clipped selection to its front-most original window identity.
+/// The picker and this lookup use the same front-to-back candidate order.
+#[cfg(windows)]
+pub fn candidate_for_selection(
+    candidates: &[WindowCandidate],
+    selected: crate::capture::ScreenRect,
+    bounds: crate::capture::ScreenRect,
+) -> Option<WindowCandidate> {
+    candidates.iter().copied().find(|candidate| {
+        let (x, y, w, h) = candidate.rect;
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let rect = crate::capture::ScreenRect {
+            x,
+            y,
+            width: w as u32,
+            height: h as u32,
+        };
+        rect.intersect(bounds) == Some(selected)
+    })
 }
 
 /// Find the front-most window rect that contains the given screen-space point.
@@ -98,4 +143,41 @@ pub fn window_at_point(rects: &[WinRect], screen_x: i32, screen_y: i32) -> Optio
 #[cfg(not(target_os = "windows"))]
 pub fn enumerate_window_rects() -> Vec<WinRect> {
     Vec::new()
+}
+
+#[cfg(all(test, windows))]
+mod recording_target_tests {
+    use super::{candidate_for_selection, WindowCandidate};
+    use crate::capture::ScreenRect;
+
+    #[test]
+    fn resolves_clipped_selection_to_frontmost_window_identity() {
+        let bounds = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        let selected = ScreenRect {
+            x: 0,
+            y: 5,
+            width: 40,
+            height: 50,
+        };
+        let candidates = [
+            WindowCandidate {
+                rect: (-10, 5, 50, 50),
+                hwnd: 1,
+                process_id: 8,
+            },
+            WindowCandidate {
+                rect: (-20, 5, 60, 50),
+                hwnd: 2,
+                process_id: 9,
+            },
+        ];
+        let chosen = candidate_for_selection(&candidates, selected, bounds).unwrap();
+        assert_eq!((chosen.hwnd, chosen.process_id), (1, 8));
+        assert!(candidate_for_selection(&[], selected, bounds).is_none());
+    }
 }
