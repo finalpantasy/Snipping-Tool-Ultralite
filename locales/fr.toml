@@ -397,6 +397,8 @@
 "Recording the screen" = "Enregistrement écran en cours"
 "Screen recording" = "Enregistrement écran"
 "Screen recording copied" = "Enregistrement écran copié"
+"Screen recording saved" = "Enregistrement d’écran sauvegardé"
+"Screen recording saved after audio failed" = "Enregistrement d’écran sauvegardé après une panne audio"
 "Screen recording failed" = "Échec de l’enregistrement écran"
 "Screen recording FPS" = "FPS de l’enregistrement écran"
 "Screen recording microphone" = "Micro d’enregistrement écran"

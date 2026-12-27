@@ -396,6 +396,8 @@
 "Recording the screen" = "画面を録画中"
 "Screen recording" = "画面録画"
 "Screen recording copied" = "画面録画をコピーしました"
+"Screen recording saved" = "画面録画を保存しました"
+"Screen recording saved after audio failed" = "音声エラー後に画面録画を保存しました"
 "Screen recording failed" = "画面録画に失敗しました"
 "Screen recording FPS" = "画面録画 FPS"
 "Screen recording microphone" = "画面録画のマイク"

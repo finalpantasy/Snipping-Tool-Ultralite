@@ -360,7 +360,10 @@ impl Painter<'_> {
             let (cx, cy) = (r.x + r.w / 2., r.y + r.h / 2.);
             self.c
                 .round(Rect::new(cx - 5., cy - 0.75, 10., 1.5), 0., ink, 1.);
-            if matches!(action, Action::ThicknessUp | Action::LanguageNext) {
+            if matches!(
+                action,
+                Action::ThicknessUp | Action::LanguageNext | Action::VideoFpsNext
+            ) {
                 self.c
                     .round(Rect::new(cx - 0.75, cy - 5., 1.5, 10.), 0., ink, 1.);
             }
@@ -752,10 +755,10 @@ impl SettingsUi {
                 false
             }
             Action::VideoFpsPrev | Action::VideoFpsNext => {
-                self.config.recording.video_fps = if self.config.recording.video_fps >= 60 {
-                    30
-                } else {
+                self.config.recording.video_fps = if matches!(action, Action::VideoFpsNext) {
                     60
+                } else {
+                    30
                 };
                 self.needs_redraw = true;
                 false
@@ -1187,6 +1190,17 @@ mod autostart_tests {
             Some(false)
         );
         assert_eq!(autostart_to_apply(Some(false), Some(true), || false), None);
+    }
+
+    #[test]
+    fn fps_controls_are_directional() {
+        let mut ui = SettingsUi::new(Config::default());
+        ui.handle_action(Action::VideoFpsNext);
+        ui.handle_action(Action::VideoFpsNext);
+        assert_eq!(ui.config.recording.video_fps, 60);
+        ui.handle_action(Action::VideoFpsPrev);
+        ui.handle_action(Action::VideoFpsPrev);
+        assert_eq!(ui.config.recording.video_fps, 30);
     }
 
     #[test]

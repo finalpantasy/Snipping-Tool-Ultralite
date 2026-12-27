@@ -397,6 +397,8 @@
 "Recording the screen" = "Sedang merekam layar"
 "Screen recording" = "Perekaman layar"
 "Screen recording copied" = "Perekaman layar disalin"
+"Screen recording saved" = "Rekaman layar disimpan"
+"Screen recording saved after audio failed" = "Rekaman layar disimpan setelah audio gagal"
 "Screen recording failed" = "Perekaman layar gagal"
 "Screen recording FPS" = "FPS perekaman layar"
 "Screen recording microphone" = "Mikrofon perekaman layar"

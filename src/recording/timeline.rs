@@ -16,6 +16,8 @@ struct PauseSpan {
 #[derive(Debug, Clone, Default)]
 pub struct PauseTimeline {
     spans: Vec<PauseSpan>,
+    stop_hns: Option<i64>,
+    clipboard_ticket: Option<u64>,
 }
 
 /// Convert a nonnegative duration to mono PCM frames on the recording clock.
@@ -57,6 +59,7 @@ impl PauseTimeline {
     }
 
     pub fn active_duration(&self, origin: i64, end: i64) -> i64 {
+        let end = self.stop_hns.map_or(end, |stop| end.min(stop));
         let mut duration = end.saturating_sub(origin).max(0);
         for span in &self.spans {
             let left = span.start.max(origin);
@@ -70,6 +73,7 @@ impl PauseTimeline {
     /// A frame inside a paused interval must not reach the encoder.
     pub fn video_timestamp(&self, origin: i64, raw: i64) -> Option<i64> {
         if raw < origin
+            || self.stop_hns.is_some_and(|stop| raw >= stop)
             || self
                 .spans
                 .iter()
@@ -126,6 +130,28 @@ impl RecordingControl {
         self.stop.store(true, Ordering::Release);
     }
 
+    /// Timestamp a stop and reserve a clipboard ticket before waking the worker.
+    /// The same mutex serializes pause and stop boundaries with media snapshots.
+    pub fn request_stop_with_clock(&self, clock: impl FnOnce() -> Result<i64, String>, copy: bool) {
+        let mut timeline = self.timeline.lock().unwrap_or_else(|p| p.into_inner());
+        if self.stopped() {
+            return;
+        }
+        timeline.stop_hns = clock().ok();
+        if copy {
+            timeline.clipboard_ticket = Some(crate::clipboard_queue::reserve());
+        }
+        self.stop.store(true, Ordering::Release);
+    }
+
+    pub fn stop_hns(&self) -> Option<i64> {
+        self.snapshot().stop_hns
+    }
+
+    pub fn clipboard_ticket(&self) -> Option<u64> {
+        self.snapshot().clipboard_ticket
+    }
+
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
@@ -152,6 +178,9 @@ impl RecordingControl {
             return Err("Recording is not ready to pause".into());
         }
         let mut timeline = self.timeline.lock().unwrap_or_else(|p| p.into_inner());
+        if self.stopped() {
+            return Err("Recording is not ready to pause".into());
+        }
         timeline.toggle_at(now()?)
     }
 
@@ -314,6 +343,20 @@ mod tests {
         assert_eq!(pcm.len(), 96);
         assert_eq!(&pcm[..48], &[(0.1f32 * i16::MAX as f32).round() as i16; 48]);
         assert_eq!(&pcm[48..], &[(0.2f32 * i16::MAX as f32).round() as i16; 48]);
+    }
+
+    #[test]
+    fn timestamped_stop_rejects_later_frames_and_is_not_extended_by_repeated_stop() {
+        let control = RecordingControl::new(Arc::new(AtomicBool::new(false)));
+        control.mark_ready();
+        control.request_stop_with_clock(|| Ok(130), false);
+        control.request_stop_with_clock(|| Ok(200), false);
+        let timeline = control.snapshot();
+        assert_eq!(control.stop_hns(), Some(130));
+        assert_eq!(timeline.video_timestamp(100, 129), Some(129));
+        assert_eq!(timeline.video_timestamp(100, 130), None);
+        assert_eq!(timeline.video_timestamp(100, 200), None);
+        assert_eq!(timeline.active_duration(100, 200), 30);
     }
 
     #[test]

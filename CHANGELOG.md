@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Screen recording (Windows, preview).** Record a region, a window or a full display at 30 or 60 FPS with optional microphone and PC audio, pause/resume, and capture-excluded controls. The recorder uses hardware-accelerated H.264/NV12 where supported, with fallback capture paths. Recordings are saved in `Videos\Snipping Tool UL`; stopping requests a clipboard copy without replacing newer snips. This feature is awaiting final review and real-device acceptance.
+
 - **Voice notes (Windows, preview).** Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> or choose **Record voice note** in the tray menu, talk, then press it again. The note is saved as an M4A in `Videos\Snipping Tool UL` and copied to the clipboard as a file, so pasting into Slack, Teams, Discord, an email or a folder attaches it. **Settings > Windows > Voice notes** chooses the microphone, PC sound (what the computer is playing) or both, and turns the shortcut off.
 - **Tools for AI agents and scripts.** `snipping-tool-ul mcp` is a built-in MCP server with screenshot (screen, monitor, region, window or focused window), OCR, window and monitor lists, copy-any-file and voice-note tools. The command line gains `--monitor`, `--window`, `--foreground` and `--json` for `capture`, plus `ocr`, `copy`, `monitors`, `windows` and `voice-note`. See [docs/AGENT-TOOLS.md](docs/AGENT-TOOLS.md).
 - **`cargo xtask check`** formats, checks translations, lints and tests only what changed, with one line per step (`--json` for agents).

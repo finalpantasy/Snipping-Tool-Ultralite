@@ -396,6 +396,8 @@
 "Recording the screen" = "正在录制屏幕"
 "Screen recording" = "屏幕录制"
 "Screen recording copied" = "已复制屏幕录制"
+"Screen recording saved" = "屏幕录制已保存"
+"Screen recording saved after audio failed" = "音频出错后屏幕录制已保存"
 "Screen recording failed" = "屏幕录制失败"
 "Screen recording FPS" = "屏幕录制 FPS"
 "Screen recording microphone" = "屏幕录制麦克风"

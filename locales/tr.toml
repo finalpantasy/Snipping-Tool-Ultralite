@@ -396,6 +396,8 @@
 "Recording the screen" = "Ekran kaydediliyor"
 "Screen recording" = "Ekran kaydı"
 "Screen recording copied" = "Ekran kaydı kopyalandı"
+"Screen recording saved" = "Ekran kaydı kaydedildi"
+"Screen recording saved after audio failed" = "Ses hatasından sonra ekran kaydı kaydedildi"
 "Screen recording failed" = "Ekran kaydı başarısız"
 "Screen recording FPS" = "Ekran kaydı FPS"
 "Screen recording microphone" = "Ekran kaydı mikrofonu"

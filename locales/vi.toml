@@ -397,6 +397,8 @@
 "Recording the screen" = "Đang quay màn hình"
 "Screen recording" = "Quay màn hình"
 "Screen recording copied" = "Đã sao chép bản quay màn hình"
+"Screen recording saved" = "Đã lưu bản ghi màn hình"
+"Screen recording saved after audio failed" = "Đã lưu bản ghi màn hình sau lỗi âm thanh"
 "Screen recording failed" = "Quay màn hình thất bại"
 "Screen recording FPS" = "FPS quay màn hình"
 "Screen recording microphone" = "Micrô quay màn hình"

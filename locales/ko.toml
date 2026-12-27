@@ -397,6 +397,8 @@
 "Recording the screen" = "화면 녹화 중"
 "Screen recording" = "화면 녹화"
 "Screen recording copied" = "화면 녹화가 복사됨"
+"Screen recording saved" = "화면 녹화 저장됨"
+"Screen recording saved after audio failed" = "오디오 오류 후 화면 녹화 저장됨"
 "Screen recording failed" = "화면 녹화 실패"
 "Screen recording FPS" = "화면 녹화 FPS"
 "Screen recording microphone" = "화면 녹화 마이크"

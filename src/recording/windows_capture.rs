@@ -96,6 +96,11 @@ pub fn toggle_pause(control: &RecordingControl) -> Result<bool, String> {
     control.toggle_with_clock(|| clock.now_hns())
 }
 
+/// Record the UI/worker stop instant on the capture clock, before finalization.
+pub fn request_stop(control: &RecordingControl, copy: bool) {
+    control.request_stop_with_clock(|| QpcClock::new()?.now_hns(), copy);
+}
+
 const SILENT: Sources = Sources {
     microphone: false,
     pc_sound: false,
@@ -155,12 +160,21 @@ impl VideoAudio {
         Ok((mic, pc))
     }
 
+    fn stop_sources(&mut self) {
+        self.microphone = None;
+        self.pc_sound = None;
+    }
+
     fn write_until(
         &mut self,
         recording: &mut MonitorRecording,
         stop_hns: i64,
         finalizing: bool,
     ) -> Result<(), String> {
+        let stop_hns = recording
+            .control
+            .stop_hns()
+            .map_or(stop_hns, |stop| stop.min(stop_hns));
         let end_hns = recording
             .closed_hns
             .map_or(stop_hns, |closed| closed.min(stop_hns));
@@ -265,6 +279,9 @@ struct MonitorRecording {
 impl MonitorRecording {
     fn finish(&mut self, stop_hns: i64) -> Result<VideoCaptureResult, String> {
         let writer = self.writer.take().ok_or("No video frames were captured")?;
+        if self.origin_hns.is_none() {
+            return Err("No video frames were captured".into());
+        }
         let frames = writer.0.frames_written();
         let dropped = writer.0.frames_dropped();
         let stop_hns = self
@@ -375,6 +392,9 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         frame: &mut Frame,
         _control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
+        if self.control.stopped() && self.origin_hns.is_none() {
+            return Ok(());
+        }
         let timestamp = frame.timestamp()?.Duration;
         if timestamp < 0 {
             return Err(std::io::Error::other("Capture timestamp cannot be negative").into());
@@ -435,6 +455,9 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                 // the shared start clock, rather than dating the recording
                 // back to the frame that triggered lengthy encoder setup.
                 let origin = recording_origin_hns(timestamp, self.clock.now_hns()?);
+                if self.control.stopped() {
+                    return Err("Recording stopped before encoder startup completed".into());
+                }
                 writer.write_surface_at(&surface, origin)?;
                 Ok::<_, String>((gpu, writer, origin))
             })();
@@ -455,6 +478,9 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                         std::fs::remove_file(&self.path)?;
                     }
                 }
+            }
+            if self.control.stopped() {
+                return Ok(());
             }
             let writer = H264Writer::create_with_audio(
                 &self.path,
@@ -511,6 +537,9 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         } else {
             mapped_timestamp
         };
+        if self.origin_hns.is_none() && self.control.stopped() {
+            return Ok(());
+        }
         writer
             .0
             .write_bgra_at(pixels, mapped_timestamp)
@@ -754,19 +783,28 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
     let mut disk_check_failed = false;
     let mut last_disk_check = Instant::now();
     let mut failure = None;
+    let mut audio_interrupted = false;
     let started = Instant::now();
     while !control.stopped() && !capture.is_finished() {
         if !control.ready() && started.elapsed() >= Duration::from_secs(10) {
             failure =
                 Some("Windows did not deliver the first recording frame within 10 seconds".into());
-            control.request_stop();
+            request_stop(&control, true);
             break;
         }
-        let tick = (|| {
-            if let Some(audio) = &mut audio {
-                let (mic, pc) = audio.drain()?;
-                control.observe_audio(mic, pc);
+        if let Some(audio) = &mut audio {
+            match audio.drain() {
+                Ok((mic, pc)) => control.observe_audio(mic, pc),
+                Err(error) => {
+                    tracing::warn!("Audio capture failed; finalizing the recording: {error}");
+                    audio_interrupted = true;
+                    audio.stop_sources();
+                    request_stop(&control, true);
+                    break;
+                }
             }
+        }
+        let tick = (|| {
             let now = clock.now_hns()?;
             let mut handler = callback.lock();
             if let Some(origin) = handler.origin_hns {
@@ -779,7 +817,7 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         })();
         if let Err(error) = tick {
             failure = Some(error);
-            control.request_stop();
+            request_stop(&control, true);
             break;
         }
         if last_disk_check.elapsed() >= Duration::from_secs(1) {
@@ -787,14 +825,14 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
             match free_space_bytes(&path) {
                 Ok(available) if below_stop_reserve(available) => {
                     stopped_for_low_disk = true;
-                    control.request_stop();
+                    request_stop(&control, true);
                     break;
                 }
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!("Disk-space monitoring failed during recording: {error}");
                     disk_check_failed = true;
-                    control.request_stop();
+                    request_stop(&control, true);
                     break;
                 }
             }
@@ -804,7 +842,7 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
 
     // Capture the stop time before joining. Closing or stopping capture may
     // take a moment; do not record that extra time into the file.
-    let stop_hns = clock.now_hns();
+    let stop_hns = control.stop_hns().map_or_else(|| clock.now_hns(), Ok);
     let stop_result = capture
         .stop()
         .map_err(|e| format!("Could not stop screen capture: {e}"));
@@ -816,7 +854,11 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         let stop_hns = stop_hns?;
         let mut handler = callback.lock();
         if let Some(audio) = &mut audio {
-            audio.drain()?;
+            if let Err(error) = audio.drain() {
+                tracing::warn!("Final audio drain failed; preserving the recording: {error}");
+                audio_interrupted = true;
+                audio.stop_sources();
+            }
             audio.write_until(&mut handler, stop_hns, true)?;
         }
         handler.finish(stop_hns)
@@ -825,6 +867,7 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         Ok(mut result) => {
             result.stopped_for_low_disk = stopped_for_low_disk;
             result.disk_check_failed = disk_check_failed;
+            result.audio_interrupted = audio_interrupted;
             Ok(result)
         }
         Err(error) => {

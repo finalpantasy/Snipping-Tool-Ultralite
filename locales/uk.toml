@@ -396,6 +396,8 @@
 "Recording the screen" = "Запис екрана триває"
 "Screen recording" = "Запис екрана"
 "Screen recording copied" = "Запис екрана скопійовано"
+"Screen recording saved" = "Запис екрана збережено"
+"Screen recording saved after audio failed" = "Запис екрана збережено після збою звуку"
 "Screen recording failed" = "Не вдалося записати екран"
 "Screen recording FPS" = "FPS запису екрана"
 "Screen recording microphone" = "Мікрофон запису екрана"
