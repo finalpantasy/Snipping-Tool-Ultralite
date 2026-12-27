@@ -187,8 +187,10 @@ impl VideoAudio {
             if paused {
                 // Advance the source clock and discard paused audio, never
                 // padding the compressed output with the paused interval.
-                self.mic_pending.discard_before(origin_hns as u64, self.source_frames + count as u64);
-                self.pc_pending.discard_before(origin_hns as u64, self.source_frames + count as u64);
+                self.mic_pending
+                    .discard_before(origin_hns as u64, self.source_frames + count as u64);
+                self.pc_pending
+                    .discard_before(origin_hns as u64, self.source_frames + count as u64);
             } else {
                 self.pcm.clear();
                 mix::mix_timed_frames(
@@ -325,7 +327,14 @@ impl CropRegion {
 }
 
 impl GraphicsCaptureApiHandler for MonitorRecording {
-    type Flags = (PathBuf, u32, Option<FrameGeometry>, QpcClock, Arc<RecordingControl>, bool);
+    type Flags = (
+        PathBuf,
+        u32,
+        Option<FrameGeometry>,
+        QpcClock,
+        Arc<RecordingControl>,
+        bool,
+    );
     type Error = CaptureError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
@@ -361,10 +370,11 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         if timestamp < 0 {
             return Err(std::io::Error::other("Capture timestamp cannot be negative").into());
         }
-        let Some(mapped_timestamp) = self.control.snapshot().video_timestamp(
-            self.origin_hns.unwrap_or(timestamp),
-            timestamp,
-        ) else {
+        let Some(mapped_timestamp) = self
+            .control
+            .snapshot()
+            .video_timestamp(self.origin_hns.unwrap_or(timestamp), timestamp)
+        else {
             return Ok(());
         };
         let (width, height) = (frame.width(), frame.height());
@@ -387,11 +397,11 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         }
         if self.writer.is_none() {
             if self
-                    .clock
-                    .now_hns()
-                    .map_err(std::io::Error::other)?
-                    .abs_diff(timestamp)
-                    > 50_000_000
+                .clock
+                .now_hns()
+                .map_err(std::io::Error::other)?
+                .abs_diff(timestamp)
+                > 50_000_000
             {
                 return Err(std::io::Error::other("Capture and audio clocks do not agree").into());
             }
@@ -457,7 +467,15 @@ pub fn record_primary_monitor(
 ) -> Result<VideoCaptureResult, String> {
     let monitor = Monitor::primary().map_err(|e| format!("Cannot find primary monitor: {e}"))?;
     let bounds = monitor_bounds(&monitor)?;
-    record_monitor(path, fps, Arc::new(RecordingControl::new(stop)), monitor, bounds, bounds, SILENT)
+    record_monitor(
+        path,
+        fps,
+        Arc::new(RecordingControl::new(stop)),
+        monitor,
+        bounds,
+        bounds,
+        SILENT,
+    )
 }
 
 /// Full-screen recording selects the physical display under the pointer.
@@ -485,7 +503,13 @@ pub fn record_monitor_region(
     stop: Arc<AtomicBool>,
     region: ScreenRect,
 ) -> Result<VideoCaptureResult, String> {
-    record_monitor_region_with_audio(path, fps, Arc::new(RecordingControl::new(stop)), region, SILENT)
+    record_monitor_region_with_audio(
+        path,
+        fps,
+        Arc::new(RecordingControl::new(stop)),
+        region,
+        SILENT,
+    )
 }
 
 fn record_monitor_region_with_audio(
@@ -636,7 +660,14 @@ fn record_item<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
         MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps))),
         DirtyRegionSettings::ReportAndRender,
         ColorFormat::Bgra8,
-        (path.clone(), fps, geometry, clock, control.clone(), audio.is_some()),
+        (
+            path.clone(),
+            fps,
+            geometry,
+            clock,
+            control.clone(),
+            audio.is_some(),
+        ),
     );
     let capture = match MonitorRecording::start_free_threaded(settings) {
         Ok(capture) => capture,

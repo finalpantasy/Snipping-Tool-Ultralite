@@ -179,7 +179,10 @@ impl RecordingBar {
                 if stop_rect().contains(self.pointer) && !self.control.stopped() {
                     return Action::Stop;
                 }
-                if pause_rect().contains(self.pointer) && self.control.ready() && !self.control.stopped() {
+                if pause_rect().contains(self.pointer)
+                    && self.control.ready()
+                    && !self.control.stopped()
+                {
                     return Action::TogglePause;
                 }
                 let _ = self.window.drag_window();
@@ -209,39 +212,111 @@ impl RecordingBar {
             return Ok(());
         }
         if (self.pixmap.width(), self.pixmap.height()) != (size.width, size.height) {
-            self.pixmap = Pixmap::new(size.width, size.height).ok_or("Recording bar allocation failed")?;
+            self.pixmap =
+                Pixmap::new(size.width, size.height).ok_or("Recording bar allocation failed")?;
         }
         let bg = theme::bg_1();
-        self.pixmap.fill(tiny_skia::Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+        self.pixmap
+            .fill(tiny_skia::Color::from_rgba8(bg.0, bg.1, bg.2, 255));
         let scale = size.width as f32 / WIDTH as f32;
-        let mut c = Canvas { pixmap: &mut self.pixmap, scale, icons: &mut self.icons };
+        let mut c = Canvas {
+            pixmap: &mut self.pixmap,
+            scale,
+            icons: &mut self.icons,
+        };
         let paused = self.control.paused();
         let ready = self.control.ready();
         let stopping = self.control.stopped();
-        let dot = if paused { (233, 176, 80) } else if ready && !stopping { (230, 83, 87) } else { theme::text_muted() };
+        let dot = if paused {
+            (233, 176, 80)
+        } else if ready && !stopping {
+            (230, 83, 87)
+        } else {
+            theme::text_muted()
+        };
         c.round(Rect::new(12., 20., 10., 10.), 5., dot, 1.);
-        c.centered_in(Rect::new(26., 8., 122., 34.), &super::mix::format_duration(self.control.elapsed_seconds()), 19., theme::text_normal());
+        c.centered_in(
+            Rect::new(26., 8., 122., 34.),
+            &super::mix::format_duration(self.control.elapsed_seconds()),
+            19.,
+            theme::text_normal(),
+        );
 
         let pause = pause_rect();
         let stop = stop_rect();
         let pause_enabled = ready && !stopping;
-        let pause_bg = if pause_enabled && pause.contains(self.pointer) { theme::bg_4() } else { theme::bg_3() };
+        let pause_bg = if pause_enabled && pause.contains(self.pointer) {
+            theme::bg_4()
+        } else {
+            theme::bg_3()
+        };
         c.round(pause, 7., pause_bg, 1.);
         let label = if paused { tr("Resume") } else { tr("Pause") };
         let (label, font) = fitted(label, 13., pause.w - 12.);
-        c.centered_in(pause, &label, font, if pause_enabled { theme::text_normal() } else { theme::text_muted() });
-        c.round(stop, 7., if stopping { theme::bg_3() } else if stop.contains(self.pointer) { (183, 48, 53) } else { (157, 43, 48) }, 1.);
+        c.centered_in(
+            pause,
+            &label,
+            font,
+            if pause_enabled {
+                theme::text_normal()
+            } else {
+                theme::text_muted()
+            },
+        );
+        c.round(
+            stop,
+            7.,
+            if stopping {
+                theme::bg_3()
+            } else if stop.contains(self.pointer) {
+                (183, 48, 53)
+            } else {
+                (157, 43, 48)
+            },
+            1.,
+        );
         let (label, font) = fitted(tr("Stop"), 13., stop.w - 12.);
-        c.centered_in(stop, &label, font, if stopping { theme::text_muted() } else { (255, 255, 255) });
-        draw_meter(&mut c, 12., tr("Microphone"), self.sources.microphone, self.peaks.0);
-        draw_meter(&mut c, 206., tr("PC sound"), self.sources.pc_sound, self.peaks.1);
+        c.centered_in(
+            stop,
+            &label,
+            font,
+            if stopping {
+                theme::text_muted()
+            } else {
+                (255, 255, 255)
+            },
+        );
+        draw_meter(
+            &mut c,
+            12.,
+            tr("Microphone"),
+            self.sources.microphone,
+            self.peaks.0,
+        );
+        draw_meter(
+            &mut c,
+            206.,
+            tr("PC sound"),
+            self.sources.pc_sound,
+            self.peaks.1,
+        );
         self.surface.present_consumed(&mut self.pixmap)
     }
 }
 
 fn draw_meter(c: &mut Canvas<'_>, x: f32, title: &str, enabled: bool, peak: f32) {
     let (title, size) = fitted(title, 11., 136.);
-    c.label(x, 48., &title, size, if enabled { theme::text_normal() } else { theme::text_muted() });
+    c.label(
+        x,
+        48.,
+        &title,
+        size,
+        if enabled {
+            theme::text_normal()
+        } else {
+            theme::text_muted()
+        },
+    );
     c.centered_in(
         Rect::new(x + 140., 46., 42., 20.),
         if enabled { tr("On") } else { tr("Off") },

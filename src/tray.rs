@@ -64,7 +64,8 @@ pub fn create_tray() -> Result<TrayState, String> {
     let delay_10_item = MenuItem::new(tr("Capture in 10s"), true, None);
     let voice_item = cfg!(windows).then(|| MenuItem::new(voice_text(None, false), true, None));
     let video_item = cfg!(windows).then(|| MenuItem::new(video_text(None, false), true, None));
-    let video_pause_item = cfg!(windows).then(|| MenuItem::new(video_pause_text(false), false, None));
+    let video_pause_item =
+        cfg!(windows).then(|| MenuItem::new(video_pause_text(false), false, None));
     let history_item = MenuItem::new(tr("History"), true, None);
     let autostart_item = CheckMenuItem::new(
         tr("Start on login"),

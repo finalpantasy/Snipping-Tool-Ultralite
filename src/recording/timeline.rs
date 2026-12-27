@@ -30,14 +30,22 @@ impl PauseTimeline {
 
     /// Pause spans are half-open [start, end); the resumed frame at end is active.
     pub fn toggle_at(&mut self, now: i64) -> Result<bool, String> {
-        if now < 0 || self.spans.last().is_some_and(|span| now < span.end.unwrap_or(span.start)) {
+        if now < 0
+            || self
+                .spans
+                .last()
+                .is_some_and(|span| now < span.end.unwrap_or(span.start))
+        {
             return Err("Recording pause clock moved backwards".into());
         }
         if let Some(span) = self.spans.last_mut().filter(|span| span.end.is_none()) {
             span.end = Some(now);
             Ok(false)
         } else {
-            self.spans.push(PauseSpan { start: now, end: None });
+            self.spans.push(PauseSpan {
+                start: now,
+                end: None,
+            });
             Ok(true)
         }
     }
@@ -55,9 +63,12 @@ impl PauseTimeline {
     /// Map a raw capture timestamp onto the compressed video timeline.
     /// A frame inside a paused interval must not reach the encoder.
     pub fn video_timestamp(&self, origin: i64, raw: i64) -> Option<i64> {
-        if raw < origin || self.spans.iter().any(|span| {
-            raw >= span.start && span.end.is_none_or(|end| raw < end)
-        }) {
+        if raw < origin
+            || self
+                .spans
+                .iter()
+                .any(|span| raw >= span.start && span.end.is_none_or(|end| raw < end))
+        {
             return None;
         }
         Some(origin.saturating_add(self.active_duration(origin, raw)))
@@ -68,9 +79,9 @@ impl PauseTimeline {
     pub fn audio_run(&self, origin: i64, frame: u64, limit: u64) -> (bool, u64) {
         for span in &self.spans {
             let start = frames_for_hns(span.start.saturating_sub(origin));
-            let end = span.end.map_or(u64::MAX, |end| {
-                frames_for_hns(end.saturating_sub(origin))
-            });
+            let end = span
+                .end
+                .map_or(u64::MAX, |end| frames_for_hns(end.saturating_sub(origin)));
             if frame < start {
                 return (false, start.min(limit));
             }
@@ -153,7 +164,8 @@ impl RecordingControl {
     }
 
     pub fn publish_elapsed(&self, duration: i64) {
-        self.elapsed_hns.store(duration.max(0) as u64, Ordering::Relaxed);
+        self.elapsed_hns
+            .store(duration.max(0) as u64, Ordering::Relaxed);
     }
 
     pub fn elapsed_seconds(&self) -> u64 {
@@ -164,15 +176,21 @@ impl RecordingControl {
     // peaks across capture polls until the bar takes the next 250 ms snapshot.
     pub fn observe_audio(&self, microphone: f32, pc_sound: f32) {
         if !self.paused() {
-            self.mic_peak.fetch_max(microphone.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-            self.pc_peak.fetch_max(pc_sound.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+            self.mic_peak
+                .fetch_max(microphone.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+            self.pc_peak
+                .fetch_max(pc_sound.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         }
     }
 
     pub fn take_audio_peaks(&self) -> (f32, f32) {
         let mic = f32::from_bits(self.mic_peak.swap(0, Ordering::Relaxed));
         let pc = f32::from_bits(self.pc_peak.swap(0, Ordering::Relaxed));
-        if self.paused() { (0.0, 0.0) } else { (mic, pc) }
+        if self.paused() {
+            (0.0, 0.0)
+        } else {
+            (mic, pc)
+        }
     }
 }
 
@@ -193,8 +211,14 @@ mod tests {
         );
         timeline.toggle_at(origin + 40_000_000).unwrap();
         timeline.toggle_at(origin + 60_000_000).unwrap();
-        assert_eq!(timeline.active_duration(origin, origin + 70_000_000), 30_000_000);
-        assert_eq!(timeline.video_timestamp(origin, origin + 70_000_000), Some(origin + 30_000_000));
+        assert_eq!(
+            timeline.active_duration(origin, origin + 70_000_000),
+            30_000_000
+        );
+        assert_eq!(
+            timeline.video_timestamp(origin, origin + 70_000_000),
+            Some(origin + 30_000_000)
+        );
     }
 
     #[test]
@@ -209,7 +233,10 @@ mod tests {
         assert_eq!(timeline.audio_run(origin, 96_000, limit), (false, limit));
         timeline.toggle_at(origin + 25_000_000).unwrap();
         assert_eq!(timeline.audio_run(origin, 120_000, limit), (true, limit));
-        assert_eq!(frames_for_hns(timeline.active_duration(origin, origin + 30_000_000)), 72_000);
+        assert_eq!(
+            frames_for_hns(timeline.active_duration(origin, origin + 30_000_000)),
+            72_000
+        );
     }
 
     #[test]
@@ -217,7 +244,10 @@ mod tests {
         let origin = 50_000_000;
         let mut timeline = PauseTimeline::default();
         timeline.toggle_at(origin + 10_000_000).unwrap();
-        assert_eq!(timeline.active_duration(origin, origin + 100_000_000), 10_000_000);
+        assert_eq!(
+            timeline.active_duration(origin, origin + 100_000_000),
+            10_000_000
+        );
         assert_eq!(timeline.audio_run(origin, 48_000, 480_000), (true, 480_000));
         assert!(timeline.toggle_at(origin).is_err());
     }
@@ -241,7 +271,13 @@ mod tests {
             if paused {
                 source.discard_before(origin as u64, end);
             } else {
-                mix_timed_frames(&mut [&mut source], origin as u64, frame, (end - frame) as usize, &mut pcm);
+                mix_timed_frames(
+                    &mut [&mut source],
+                    origin as u64,
+                    frame,
+                    (end - frame) as usize,
+                    &mut pcm,
+                );
             }
             frame = end;
         }

@@ -983,8 +983,12 @@ impl App {
         if let Some(tray) = &self.tray {
             tray.update_video(hotkey.as_deref(), recording);
             tray.update_video_pause(
-                self.video_control.as_ref().is_some_and(|control| control.ready() && !control.stopped()),
-                self.video_control.as_ref().is_some_and(|control| control.paused()),
+                self.video_control
+                    .as_ref()
+                    .is_some_and(|control| control.ready() && !control.stopped()),
+                self.video_control
+                    .as_ref()
+                    .is_some_and(|control| control.paused()),
             );
         }
         if let Some(home) = &mut self.launcher {
@@ -996,7 +1000,8 @@ impl App {
     #[cfg(windows)]
     fn toggle_video_pause(&mut self) {
         if let Some(control) = &self.video_control {
-            if let Err(error) = snipping_tool_ul::recording::windows_capture::toggle_pause(control) {
+            if let Err(error) = snipping_tool_ul::recording::windows_capture::toggle_pause(control)
+            {
                 tracing::warn!("Could not toggle recording pause: {error}");
             }
         }
@@ -1159,7 +1164,9 @@ impl App {
         };
 
         let partial_path = path.with_extension("partial.mp4");
-        let control = Arc::new(recording::timeline::RecordingControl::new(Arc::new(AtomicBool::new(false))));
+        let control = Arc::new(recording::timeline::RecordingControl::new(Arc::new(
+            AtomicBool::new(false),
+        )));
         self.video_control = Some(control.clone());
         self.sync_video_indicator();
         let fps = if self.config.recording.video_fps == 30 {
@@ -1171,10 +1178,17 @@ impl App {
             microphone: self.config.recording.video_microphone,
             pc_sound: self.config.recording.video_pc_sound,
         };
-        self.video_bar = match recording::bar::RecordingBar::create(event_loop, target, control.clone(), sources) {
+        self.video_bar = match recording::bar::RecordingBar::create(
+            event_loop,
+            target,
+            control.clone(),
+            sources,
+        ) {
             Ok(bar) => Some(bar),
             Err(error) => {
-                tracing::warn!("Capture-excluded recording controls unavailable; use the tray: {error}");
+                tracing::warn!(
+                    "Capture-excluded recording controls unavailable; use the tray: {error}"
+                );
                 None
             }
         };
@@ -3610,7 +3624,11 @@ impl ApplicationHandler<UserEvent> for App {
         event: WindowEvent,
     ) {
         #[cfg(windows)]
-        if let Some(bar) = self.video_bar.as_mut().filter(|bar| bar.window.id() == _window_id) {
+        if let Some(bar) = self
+            .video_bar
+            .as_mut()
+            .filter(|bar| bar.window.id() == _window_id)
+        {
             use snipping_tool_ul::recording::bar::Action;
             match bar.event(&event) {
                 Action::TogglePause => self.toggle_video_pause(),
@@ -5675,9 +5693,14 @@ impl ApplicationHandler<UserEvent> for App {
             if let (Some(tray), Some(control)) = (&self.tray, &self.video_control) {
                 tray.update_video_pause(control.ready() && !control.stopped(), control.paused());
             }
-            self.video_bar.as_ref().map(|bar| bar.next_tick()).or_else(|| {
-                self.video_control.is_some().then_some(now + Duration::from_millis(250))
-            })
+            self.video_bar
+                .as_ref()
+                .map(|bar| bar.next_tick())
+                .or_else(|| {
+                    self.video_control
+                        .is_some()
+                        .then_some(now + Duration::from_millis(250))
+                })
         };
         #[cfg(not(windows))]
         let recording_wake = None;
