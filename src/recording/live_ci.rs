@@ -4,16 +4,16 @@
 use super::timeline::RecordingControl;
 use super::video::{inspect_mp4, tests::read_decoded_frames};
 use super::voice::Sources;
-use super::windows_capture::{RecordingTarget, record_target, toggle_pause};
+use super::windows_capture::{record_target, toggle_pause, RecordingTarget};
 use crate::window_detect::WindowCandidate;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{atomic::AtomicBool, Arc};
 use std::time::{Duration, Instant};
+use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
 
 struct SyntheticWindow {
     hwnd: HWND,
