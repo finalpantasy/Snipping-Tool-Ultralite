@@ -205,8 +205,14 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         {
             pixels
         } else {
-            crop_region_even(pixels, self.width, self.height, self.crop, &mut self.encoded)
-                .map_err(std::io::Error::other)?;
+            crop_region_even(
+                pixels,
+                self.width,
+                self.height,
+                self.crop,
+                &mut self.encoded,
+            )
+            .map_err(std::io::Error::other)?;
             self.encoded.as_slice()
         };
         self.writer
@@ -465,14 +471,9 @@ mod dimension_tests {
             height: 2,
         };
         assert!(crop_region_even(&[0; 8], 3, 3, crop, &mut output).is_err());
-        assert!(crop_region_even(
-            &[0; 48],
-            4,
-            3,
-            CropRegion { x: 3, ..crop },
-            &mut output,
-        )
-        .is_err());
+        assert!(
+            crop_region_even(&[0; 48], 4, 3, CropRegion { x: 3, ..crop }, &mut output,).is_err()
+        );
         assert!(crop_region_even(&[0; 4], 1, 1, crop, &mut output).is_err());
     }
 
@@ -491,7 +492,10 @@ mod dimension_tests {
             height: 200,
         };
         let crop = crop_for_region(monitor, region).unwrap();
-        assert_eq!((crop.x, crop.y, crop.width, crop.height), (100, 200, 400, 200));
+        assert_eq!(
+            (crop.x, crop.y, crop.width, crop.height),
+            (100, 200, 400, 200)
+        );
         assert!(crop_for_region(monitor, ScreenRect { x: -100, ..region }).is_err());
     }
 }

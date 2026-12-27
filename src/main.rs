@@ -999,7 +999,7 @@ impl App {
             let mut ready = ReadyGuard::new(
                 proxy,
                 UserEvent::VideoSelectionReady(Err(
-                    tr("Capture stopped unexpectedly. Try again.").into(),
+                    tr("Capture stopped unexpectedly. Try again.").into()
                 )),
             );
             let mut frozen = None;
