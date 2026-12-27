@@ -1,18 +1,19 @@
-//! Live WGC acceptance on a disposable GitHub-hosted Windows runner only.
-//! This fixture must never be run on the user's working desktop.
+//! Live WGC acceptance capturing only a generated window owned by this process.
+//! Default: disposable GitHub-hosted runner. A local run requires an explicit
+//! user-approved exception; normal tests must never open the working desktop.
 use super::timeline::RecordingControl;
 use super::video::{inspect_mp4, tests::read_decoded_frames};
 use super::voice::Sources;
-use super::windows_capture::{record_target, toggle_pause, RecordingTarget};
+use super::windows_capture::{RecordingTarget, record_target, toggle_pause};
 use crate::window_detect::WindowCandidate;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
-use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
 
 struct SyntheticWindow {
     hwnd: HWND,
@@ -24,7 +25,7 @@ impl SyntheticWindow {
     fn new() -> Result<Self, String> {
         let hwnd = unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 w!("STATIC"),
                 w!("Snipping Tool synthetic recording fixture"),
                 WS_POPUP | WS_VISIBLE,
@@ -48,7 +49,7 @@ impl SyntheticWindow {
         Ok(result)
     }
 
-    fn paint(&self, light: bool) -> Result<(), String> {
+    fn paint(&self, frame: u64) -> Result<(), String> {
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE).as_bool() {
@@ -61,9 +62,34 @@ impl SyntheticWindow {
             if dc.is_invalid() {
                 return Err("Cannot paint synthetic window".into());
             }
-            let result = FillRect(dc, &rect, if light { self.light } else { self.dark });
+            // Small slowly changing marker for decoded luma and a moving bar
+            // for every paint. Avoid flashing the entire window at 60 Hz.
+            let marker = RECT {
+                left: 0,
+                top: 0,
+                right: 32,
+                bottom: 32,
+            };
+            let x = (frame % 576) as i32;
+            let bar = RECT {
+                left: x,
+                top: 100,
+                right: x + 64,
+                bottom: 260,
+            };
+            let background = FillRect(dc, &rect, self.dark);
+            let marker_fill = FillRect(
+                dc,
+                &marker,
+                if (frame / 60).is_multiple_of(2) {
+                    self.dark
+                } else {
+                    self.light
+                },
+            );
+            let bar_fill = FillRect(dc, &bar, self.light);
             ReleaseDC(self.hwnd, dc);
-            if result == 0 {
+            if background == 0 || marker_fill == 0 || bar_fill == 0 {
                 return Err("Cannot fill synthetic window".into());
             }
             let _ = GdiFlush();
@@ -92,22 +118,26 @@ impl Drop for SyntheticWindow {
 }
 
 #[test]
-#[ignore = "only on disposable GitHub-hosted Windows runners"]
+#[ignore = "requires isolated hosted runner or explicit local-window approval"]
 fn synthetic_window_live_60fps() {
-    // Deliberately check before touching any GUI API. The only intended
-    // invocation is the explicitly isolated hosted CI workflow step.
+    // Refuse before any GUI API. The local token is process-scoped and must
+    // only be supplied after the user explicitly authorizes this visible test.
+    // Never impersonate CI by setting the GitHub environment flags locally.
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        && std::env::var("STUL_CI_WINDOW_PROBE").as_deref() == Ok("1");
+    let local = std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        && std::env::var("STUL_LOCAL_WINDOW_PROBE").as_deref() == Ok("I_APPROVE_SYNTHETIC_WINDOW");
     assert!(
-        std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-            && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
-            && std::env::var("STUL_CI_WINDOW_PROBE").as_deref() == Ok("1"),
-        "Live window probe refused: not a disposable hosted Windows runner"
+        hosted || local,
+        "Live window probe refused: no explicit approval"
     );
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
     let path = std::env::temp_dir().join(format!("stul-live-ci-{}.mp4", std::process::id()));
     let result = (|| {
         let window = SyntheticWindow::new()?;
-        window.paint(false)?;
+        window.paint(0)?;
         let control = Arc::new(RecordingControl::new(Arc::new(AtomicBool::new(false))));
         let worker_control = control.clone();
         let target = RecordingTarget::Window(window.candidate());
@@ -129,7 +159,8 @@ fn synthetic_window_live_60fps() {
             let mut ready_at = None;
             let mut paused = false;
             let mut resumed = false;
-            let mut light = false;
+            let mut frame = 0u64;
+            let mut active_paints = 0u64;
             let mut next = Instant::now();
             while !worker.is_finished() && began.elapsed() < Duration::from_secs(25) {
                 let now = Instant::now();
@@ -152,19 +183,23 @@ fn synthetic_window_live_60fps() {
                     }
                 }
                 if now >= next {
-                    light = !light;
-                    window.paint(light)?;
-                    // Anchor to wall clock; never create a burst of overdue paints.
-                    next = now + Duration::from_micros(15_000);
+                    frame += 1;
+                    window.paint(frame)?;
+                    if ready_at.is_some() && (!paused || resumed) {
+                        active_paints += 1;
+                    }
+                    // DwmFlush synchronizes to composition. Only cap an unusually
+                    // fast return; do not underdrive a 120/144/165 Hz display.
+                    next = now + Duration::from_millis(4);
                 } else {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
-            Ok::<_, String>((paused, resumed))
+            Ok::<_, String>((paused, resumed, active_paints))
         })();
         control.request_stop();
         let capture = worker.join().map_err(|_| "WGC capture worker panicked")??;
-        let (paused, resumed) = animation?;
+        let (paused, resumed, active_paints) = animation?;
         assert!(paused && resumed, "Pause/Resume was not exercised");
         let metadata = inspect_mp4(&path)?;
         let decoded = read_decoded_frames(&path)?;
@@ -176,9 +211,17 @@ fn synthetic_window_live_60fps() {
         assert!((last + duration - capture.active_duration_hns).abs() < 2_000_000);
         let seconds = capture.active_duration_hns as f64 / 10_000_000.0;
         let delivered = capture.capture_frames as f64 / seconds;
+        let paint_rate = active_paints as f64 / seconds;
+        eprintln!(
+            "Synthetic window: {active_paints} DwmFlush-completed active paints, {paint_rate:.2} paints/s"
+        );
         eprintln!(
             "WGC: {} unique submitted frames, {:.2}s active, {:.2} FPS, {} rate-limited, GPU surfaces={}",
-            capture.capture_frames, seconds, delivered, capture.rate_limited_frames, capture.gpu_surfaces
+            capture.capture_frames,
+            seconds,
+            delivered,
+            capture.rate_limited_frames,
+            capture.gpu_surfaces
         );
         // This is a real compositor test, not an assertion about MP4 metadata.
         // The release target is <1% missed frames at nominal 60 Hz.
@@ -186,6 +229,12 @@ fn synthetic_window_live_60fps() {
             (9.5..=10.5).contains(&seconds),
             "Active duration: {seconds}s"
         );
+        if local {
+            assert!(
+                capture.gpu_surfaces,
+                "Local GPU capture path was not selected"
+            );
+        }
         assert!(
             delivered >= 59.4,
             "Real 60 FPS WGC target missed: {delivered:.2} FPS"

@@ -96,7 +96,7 @@ impl GpuConverter {
         // MF may access this device on its own threads, so protect the shared
         // immediate context before handing any texture to Media Foundation.
         let lock: ID3D11Multithread = context.cast().map_err(fail)?;
-        unsafe { lock.SetMultithreadProtected(true) };
+        let _ = unsafe { lock.SetMultithreadProtected(true) };
         let video_device: ID3D11VideoDevice = device.cast().map_err(fail)?;
         let video_context: ID3D11VideoContext1 = context.cast().map_err(fail)?;
         let rate = DXGI_RATIONAL {

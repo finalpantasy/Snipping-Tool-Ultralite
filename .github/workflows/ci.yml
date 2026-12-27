@@ -37,7 +37,7 @@ jobs:
           path: target/recording-probe/recording-probe.exe
           retention-days: 1
           if-no-files-found: error
-      # Only the disposable hosted runner may create a synthetic window.
+      # Only the disposable hosted runner may create a synthetic window in CI.
       # This diagnostic cannot verify a real user's GPU and may lack WGC.
       - name: Isolated native recording acceptance
         if: github.event_name == 'push' && runner.environment == 'github-hosted'
