@@ -25,7 +25,7 @@ impl SyntheticWindow {
     fn new() -> Result<Self, String> {
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 w!("STATIC"),
                 w!("Snipping Tool synthetic recording fixture"),
                 WS_POPUP | WS_VISIBLE,
