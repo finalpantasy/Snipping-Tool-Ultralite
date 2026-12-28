@@ -34,12 +34,39 @@ pub enum Action {
     Stop,
 }
 
+/// Only visible changes should invalidate the software-rendered surface.
+#[derive(Clone, Copy, PartialEq)]
+struct BarState {
+    ready: bool,
+    paused: bool,
+    stopping: bool,
+    seconds: u64,
+    peaks: (f32, f32),
+    theme: theme::ThemeMode,
+    language: usize,
+}
+
+impl BarState {
+    fn read(control: &RecordingControl, peaks: (f32, f32)) -> Self {
+        Self {
+            ready: control.ready(),
+            paused: control.paused(),
+            stopping: control.stopped(),
+            seconds: control.elapsed_seconds(),
+            peaks,
+            theme: theme::mode(),
+            language: crate::i18n::current_index(),
+        }
+    }
+}
+
 pub struct RecordingBar {
     pub window: Arc<Window>,
     surface: Surface,
     pixmap: Pixmap,
     icons: IconCache,
-    pointer: Point,
+    hover: Action,
+    last_drawn: Option<BarState>,
     control: Arc<RecordingControl>,
     sources: Sources,
     next_tick: Instant,
@@ -52,6 +79,16 @@ fn pause_rect() -> Rect {
 
 fn stop_rect() -> Rect {
     Rect::new(278., 8., 118., 34.)
+}
+
+fn hit_test(pointer: Point) -> Action {
+    if stop_rect().contains(pointer) {
+        Action::Stop
+    } else if pause_rect().contains(pointer) {
+        Action::TogglePause
+    } else {
+        Action::None
+    }
 }
 
 fn exclude_from_capture(window: &Window) -> Result<(), String> {
@@ -133,7 +170,8 @@ impl RecordingBar {
             surface,
             pixmap: Pixmap::new(WIDTH, HEIGHT).ok_or("Recording bar allocation failed")?,
             icons: IconCache::new(),
-            pointer: Point::new(-1., -1.),
+            hover: Action::None,
+            last_drawn: None,
             control,
             sources,
             next_tick: Instant::now() + TICK,
@@ -154,8 +192,16 @@ impl RecordingBar {
     pub fn tick(&mut self, now: Instant) {
         if now >= self.next_tick {
             self.next_tick = now + TICK;
-            let peaks = self.control.take_audio_peaks();
-            self.peaks = peaks;
+            self.peaks = self.control.take_audio_peaks();
+            if self.last_drawn != Some(BarState::read(&self.control, self.peaks)) {
+                self.window.request_redraw();
+            }
+        }
+    }
+
+    fn set_hover(&mut self, hover: Action) {
+        if self.hover != hover {
+            self.hover = hover;
             self.window.request_redraw();
         }
     }
@@ -164,22 +210,19 @@ impl RecordingBar {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = f64::from(self.window.inner_size().width.max(1)) / f64::from(WIDTH);
-                self.pointer = Point::new((position.x / scale) as f32, (position.y / scale) as f32);
-                self.window.request_redraw();
+                let point = Point::new((position.x / scale) as f32, (position.y / scale) as f32);
+                self.set_hover(hit_test(point));
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.pointer = Point::new(-1., -1.);
-                self.window.request_redraw();
-            }
+            WindowEvent::CursorLeft { .. } => self.set_hover(Action::None),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
-                if stop_rect().contains(self.pointer) && !self.control.stopped() {
+                if self.hover == Action::Stop && !self.control.stopped() {
                     return Action::Stop;
                 }
-                if pause_rect().contains(self.pointer)
+                if self.hover == Action::TogglePause
                     && self.control.ready()
                     && !self.control.stopped()
                 {
@@ -224,9 +267,10 @@ impl RecordingBar {
             scale,
             icons: &mut self.icons,
         };
-        let paused = self.control.paused();
-        let ready = self.control.ready();
-        let stopping = self.control.stopped();
+        let state = BarState::read(&self.control, self.peaks);
+        let paused = state.paused;
+        let ready = state.ready;
+        let stopping = state.stopping;
         let dot = if paused {
             (233, 176, 80)
         } else if ready && !stopping {
@@ -237,7 +281,7 @@ impl RecordingBar {
         c.round(Rect::new(12., 20., 10., 10.), 5., dot, 1.);
         c.centered_in(
             Rect::new(26., 8., 122., 34.),
-            &super::mix::format_duration(self.control.elapsed_seconds()),
+            &super::mix::format_duration(state.seconds),
             19.,
             theme::text_normal(),
         );
@@ -245,7 +289,7 @@ impl RecordingBar {
         let pause = pause_rect();
         let stop = stop_rect();
         let pause_enabled = ready && !stopping;
-        let pause_bg = if pause_enabled && pause.contains(self.pointer) {
+        let pause_bg = if pause_enabled && self.hover == Action::TogglePause {
             theme::bg_4()
         } else {
             theme::bg_3()
@@ -268,7 +312,7 @@ impl RecordingBar {
             7.,
             if stopping {
                 theme::bg_3()
-            } else if stop.contains(self.pointer) {
+            } else if self.hover == Action::Stop {
                 (183, 48, 53)
             } else {
                 (157, 43, 48)
@@ -300,7 +344,9 @@ impl RecordingBar {
             self.sources.pc_sound,
             self.peaks.1,
         );
-        self.surface.present_consumed(&mut self.pixmap)
+        self.surface.present_consumed(&mut self.pixmap)?;
+        self.last_drawn = Some(state);
+        Ok(())
     }
 }
 
@@ -329,5 +375,58 @@ fn draw_meter(c: &mut Canvas<'_>, x: f32, title: &str, enabled: bool, peak: f32)
         if width > 0. {
             c.round(Rect::new(x, 69., width, 5.), 2.5, theme::accent(), 1.);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn pointer_motion_only_changes_hover_at_button_edges() {
+        let mut previous = Action::None;
+        let mut changes = Vec::new();
+        for x in 0..WIDTH {
+            let hover = hit_test(Point::new(x as f32, 20.));
+            if hover != previous {
+                changes.push(hover);
+                previous = hover;
+            }
+        }
+        assert_eq!(
+            changes,
+            [Action::TogglePause, Action::None, Action::Stop, Action::None]
+        );
+    }
+
+    #[test]
+    fn ticks_only_invalidate_visible_recording_changes() {
+        let control = RecordingControl::new(Arc::new(AtomicBool::new(false)));
+        // Other tests can change global language and theme concurrently.
+        let state = || BarState {
+            theme: theme::ThemeMode::Dark,
+            language: 0,
+            ..BarState::read(&control, (0., 0.))
+        };
+        let starting = state();
+        control.mark_ready();
+        let active = state();
+        assert!(starting != active);
+        control.publish_elapsed(9_999_999);
+        assert!(state() == active);
+        let loud = BarState {
+            peaks: (0.5, 0.),
+            ..active
+        };
+        assert!(loud != active);
+        control.publish_elapsed(10_000_000);
+        let elapsed = state();
+        assert!(elapsed != active);
+        control.toggle_at(10_000_000).unwrap();
+        let paused = state();
+        assert!(paused != elapsed);
+        control.request_stop();
+        assert!(state() != paused);
     }
 }

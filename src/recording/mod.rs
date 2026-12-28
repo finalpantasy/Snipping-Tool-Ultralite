@@ -105,7 +105,7 @@ impl Drop for VideoPathReservation {
     }
 }
 
-/// Reserve a unique final and partial recording name before starting the worker.
+/// Reserve a unique final and partial recording name before opening the encoder.
 pub fn reserve_video_path(dir: &std::path::Path) -> Result<VideoPathReservation, String> {
     let base = mix::file_name(
         crate::i18n::tr("Screen recording"),

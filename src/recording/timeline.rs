@@ -11,11 +11,15 @@ use super::mix::SAMPLE_RATE;
 struct PauseSpan {
     start: i64,
     end: Option<i64>,
+    /// Total time in all earlier, completed pauses.
+    prior_hns: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PauseTimeline {
-    spans: Vec<PauseSpan>,
+    // The capture and audio workers take snapshots far more often than
+    // the UI edits the timeline. Share storage until a pause state changes.
+    spans: Arc<Vec<PauseSpan>>,
     stop_hns: Option<i64>,
     clipboard_ticket: Option<u64>,
 }
@@ -46,48 +50,74 @@ impl PauseTimeline {
         {
             return Err("Recording pause clock moved backwards".into());
         }
-        if let Some(span) = self.spans.last_mut().filter(|span| span.end.is_none()) {
+        let spans = Arc::make_mut(&mut self.spans);
+        if let Some(span) = spans.last_mut().filter(|span| span.end.is_none()) {
             span.end = Some(now);
             Ok(false)
         } else {
-            self.spans.push(PauseSpan {
+            let prior_hns = spans.last().map_or(0, |span| {
+                span.prior_hns + (span.end.unwrap_or(now) - span.start)
+            });
+            spans.push(PauseSpan {
                 start: now,
                 end: None,
+                prior_hns,
             });
             Ok(true)
         }
     }
 
+    /// Return cumulative paused time and whether this instant is paused.
+    /// Live frames normally use the newest span. A delayed packet or an
+    /// origin inside the history can locate its span by binary search.
+    fn pause_at(&self, time: i64) -> (i64, bool) {
+        let Some(last) = self.spans.last() else {
+            return (0, false);
+        };
+        if time < self.spans[0].start {
+            return (0, false);
+        }
+        let span = if time >= last.start {
+            last
+        } else {
+            let n = self.spans.partition_point(|span| span.start <= time);
+            &self.spans[n - 1]
+        };
+        let end = span.end.unwrap_or(time).min(time);
+        let paused = span.end.is_none_or(|resume| time < resume);
+        (span.prior_hns + (end - span.start), paused)
+    }
+
     pub fn active_duration(&self, origin: i64, end: i64) -> i64 {
         let end = self.stop_hns.map_or(end, |stop| end.min(stop));
-        let mut duration = end.saturating_sub(origin).max(0);
-        for span in &self.spans {
-            let left = span.start.max(origin);
-            let right = span.end.unwrap_or(end).min(end);
-            duration = duration.saturating_sub(right.saturating_sub(left).max(0));
+        if end <= origin {
+            return 0;
         }
-        duration.max(0)
+        let paused = self.pause_at(end).0 - self.pause_at(origin).0;
+        end.saturating_sub(origin).saturating_sub(paused).max(0)
     }
 
     /// Map a raw capture timestamp onto the compressed video timeline.
     /// A frame inside a paused interval must not reach the encoder.
     pub fn video_timestamp(&self, origin: i64, raw: i64) -> Option<i64> {
-        if raw < origin
-            || self.stop_hns.is_some_and(|stop| raw >= stop)
-            || self
-                .spans
-                .iter()
-                .any(|span| raw >= span.start && span.end.is_none_or(|end| raw < end))
-        {
+        if raw < origin || self.stop_hns.is_some_and(|stop| raw >= stop) {
             return None;
         }
-        Some(origin.saturating_add(self.active_duration(origin, raw)))
+        let (elapsed, paused) = self.pause_at(raw);
+        if paused {
+            return None;
+        }
+        Some(raw.saturating_sub(elapsed - self.pause_at(origin).0))
     }
 
     /// Next nonempty run of raw 48 kHz samples with the same pause state.
     /// Boundaries use the same source clock as the PCM mixer.
     pub fn audio_run(&self, origin: i64, frame: u64, limit: u64) -> (bool, u64) {
-        for span in &self.spans {
+        let index = self.spans.partition_point(|span| {
+            span.end
+                .is_some_and(|end| frames_for_hns(end.saturating_sub(origin)) <= frame)
+        });
+        if let Some(span) = self.spans.get(index) {
             let start = frames_for_hns(span.start.saturating_sub(origin));
             let end = span
                 .end
@@ -108,6 +138,8 @@ impl PauseTimeline {
 pub struct RecordingControl {
     stop: Arc<AtomicBool>,
     ready: AtomicBool,
+    // UI status reads must never wait for a worker's timeline snapshot.
+    paused: AtomicBool,
     elapsed_hns: AtomicU64,
     mic_peak: AtomicU32,
     pc_peak: AtomicU32,
@@ -119,6 +151,7 @@ impl RecordingControl {
         Self {
             stop,
             ready: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             elapsed_hns: AtomicU64::new(0),
             mic_peak: AtomicU32::new(0),
             pc_peak: AtomicU32::new(0),
@@ -187,14 +220,13 @@ impl RecordingControl {
         if self.stopped() {
             return Err("Recording is not ready to pause".into());
         }
-        timeline.toggle_at(now()?)
+        let paused = timeline.toggle_at(now()?)?;
+        self.paused.store(paused, Ordering::Release);
+        Ok(paused)
     }
 
     pub fn paused(&self) -> bool {
-        self.timeline
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .paused()
+        self.paused.load(Ordering::Acquire)
     }
 
     pub fn snapshot(&self) -> PauseTimeline {
@@ -238,6 +270,59 @@ impl RecordingControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_share_history_and_preserve_previous_pause_state() {
+        let control = RecordingControl::new(Arc::new(AtomicBool::new(false)));
+        control.mark_ready();
+        control.toggle_at(10).unwrap();
+        let snapshot = control.snapshot();
+        assert!(Arc::ptr_eq(&snapshot.spans, &control.snapshot().spans));
+        control.toggle_at(20).unwrap();
+        assert!(snapshot.paused());
+        assert!(!control.paused());
+        assert_eq!(snapshot.video_timestamp(0, 30), None);
+        assert_eq!(control.snapshot().video_timestamp(0, 30), Some(20));
+    }
+
+    #[test]
+    fn long_history_matches_linear_reference_at_pause_boundaries() {
+        let mut timeline = PauseTimeline::default();
+        for i in 0..512 {
+            let start = i * 10_000;
+            timeline.toggle_at(start).unwrap();
+            timeline.toggle_at(start + (i % 5) * 1_000).unwrap();
+        }
+        timeline.toggle_at(5_120_000).unwrap();
+        for origin in [0, 10_500, 2_100_000, 5_115_000] {
+            for raw in (origin..5_130_000).step_by(1_000) {
+                let mut expected = raw - origin;
+                let mut paused = false;
+                for span in timeline.spans.iter() {
+                    let end = span.end.unwrap_or(i64::MAX);
+                    expected -= (end.min(raw) - span.start.max(origin)).max(0);
+                    paused |= (span.start..end).contains(&raw);
+                }
+                assert_eq!(timeline.active_duration(origin, raw), expected);
+                assert_eq!(
+                    timeline.video_timestamp(origin, raw),
+                    (!paused).then_some(origin + expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn audio_skips_finished_pauses_and_subsample_spans() {
+        let mut timeline = PauseTimeline::default();
+        for time in [0, 10, 1_000, 2_000, 2_000, 2_001, 3_000] {
+            timeline.toggle_at(time).unwrap();
+        }
+        assert_eq!(timeline.audio_run(0, 0, 20), (false, 4));
+        assert_eq!(timeline.audio_run(0, 4, 20), (true, 9));
+        assert_eq!(timeline.audio_run(0, 9, 20), (false, 14));
+        assert_eq!(timeline.audio_run(0, 14, 20), (true, 20));
+    }
 
     #[test]
     fn maps_video_across_multiple_pauses_without_recording_the_gaps() {

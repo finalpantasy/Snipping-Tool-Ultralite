@@ -286,6 +286,8 @@ struct App {
     #[cfg(windows)]
     video_bar: Option<snipping_tool_ul::recording::bar::RecordingBar>,
     #[cfg(windows)]
+    video_start_hint: Option<u32>,
+    #[cfg(windows)]
     video_pending_target: Option<snipping_tool_ul::recording::windows_capture::RecordingTarget>,
     #[cfg(windows)]
     exit_after_video: bool,
@@ -409,6 +411,8 @@ impl App {
             video_worker: None,
             #[cfg(windows)]
             video_bar: None,
+            #[cfg(windows)]
+            video_start_hint: None,
             #[cfg(windows)]
             video_pending_target: None,
             #[cfg(windows)]
@@ -1170,30 +1174,6 @@ impl App {
     ) {
         use snipping_tool_ul::recording;
         use std::sync::atomic::AtomicBool;
-        let path = recording::recordings_dir().and_then(|dir| {
-            std::fs::create_dir_all(&dir).map_err(|error| {
-                format!("Cannot create recording folder {}: {error}", dir.display())
-            })?;
-            recording::reserve_video_path(&dir)
-        });
-        let path = match path {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = Notification::new()
-                    .summary(tr("Screen recording not started"))
-                    .body(&error)
-                    .timeout(6000)
-                    .show();
-                if std::mem::take(&mut self.restore_home_on_cancel) {
-                    self.restore_capture_canvas(event_loop);
-                }
-                return;
-            }
-        };
-
-        let reservation = path;
-        let path = reservation.path().to_path_buf();
-        let partial_path = reservation.partial_path();
         let control = Arc::new(recording::timeline::RecordingControl::new(Arc::new(
             AtomicBool::new(false),
         )));
@@ -1223,10 +1203,25 @@ impl App {
             }
         };
         let proxy = self.proxy.clone();
+        self.video_start_hint = self.video_bar.is_none().then_some(fps);
         self.video_worker = Some(std::thread::spawn(move || {
+            let mut recovery_path = None;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Videos may be redirected to a slow drive. Keep directory
+                // creation and exclusive filename probing off the UI thread.
+                let dir = recording::recordings_dir()?;
+                std::fs::create_dir_all(&dir).map_err(|error| {
+                    format!("Cannot create recording folder {}: {error}", dir.display())
+                })?;
+                let reservation = recording::reserve_video_path(&dir)?;
+                if control.stopped() {
+                    return Err(tr("Screen recording not started").to_string());
+                }
+                let path = reservation.path().to_path_buf();
+                let partial_path = reservation.partial_path();
+                recovery_path = Some(partial_path.clone());
                 recording::windows_capture::record_target(
-                    partial_path.clone(),
+                    partial_path,
                     fps,
                     control.clone(),
                     target,
@@ -1252,19 +1247,21 @@ impl App {
                 })
             }))
             .unwrap_or_else(|_| {
-                Err(format!(
-                    "Screen recording worker panicked; possible recovery file: {}",
-                    partial_path.display()
-                ))
+                Err(match recovery_path {
+                    Some(path) => format!(
+                        "Screen recording worker panicked; possible recovery file: {}",
+                        path.display()
+                    ),
+                    None => tr("Screen recording not started").to_string(),
+                })
             });
             let _ = proxy.send_event(UserEvent::VideoFinished(result));
         }));
+    }
 
-        // Never place a start notification over a video when the protected bar
-        // is visible. If Windows rejected exclusion, the tray remains usable.
-        if self.video_bar.is_some() {
-            return;
-        }
+    /// Only announce the tray fallback after the first frame was accepted.
+    #[cfg(windows)]
+    fn show_video_start_hint(&self, fps: u32) {
         let stop_hint = self.registered_video_hotkey.as_deref().map_or_else(
             || tr("Choose Stop screen recording in the tray or Home Options menu.").to_string(),
             |hotkey| {
@@ -1300,6 +1297,7 @@ impl App {
             let _ = worker.join();
         }
         self.video_control = None;
+        self.video_start_hint = None;
         self.video_bar = None;
         self.sync_video_indicator();
         match result {
@@ -5739,8 +5737,16 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(bar) = &mut self.video_bar {
                 bar.tick(now);
             }
-            if let (Some(tray), Some(control)) = (&self.tray, &self.video_control) {
-                tray.update_video_pause(control.ready() && !control.stopped(), control.paused());
+            if let Some(control) = &self.video_control {
+                let active = control.ready() && !control.stopped();
+                if let Some(tray) = &self.tray {
+                    tray.update_video_pause(active, control.paused());
+                }
+                if active {
+                    if let Some(fps) = self.video_start_hint.take() {
+                        self.show_video_start_hint(fps);
+                    }
+                }
             }
             self.video_bar
                 .as_ref()
