@@ -39,11 +39,43 @@ fn frame_period_hns(fps: u32) -> i64 {
 
 /// Assign a frame to a slot on the original capture timeline. A small early
 /// tolerance allows normal capture jitter (and integer timestamp rounding)
-/// without accepting two frames in a slot or resetting the cadence after a
-/// slightly early frame.
+/// without shifting the schedule after a slightly early frame.
 fn frame_slot(timestamp: i64, fps: u32) -> u128 {
     let tolerance = (frame_period_hns(fps) / 8).min(20_000);
     (timestamp.max(0) as u128 + tolerance as u128) * u128::from(fps) / HNS_PER_SECOND as u128
+}
+
+/// Keep the frame budget on the capture clock. A short stall can leave one
+/// unused slot for a fresh frame. Never retime a sample or bank idle time.
+#[derive(Default)]
+struct FramePacer {
+    last_timestamp: Option<i64>,
+    used_slot: u128,
+}
+
+impl FramePacer {
+    /// Preflight is read-only: both the capture callback and writer check it.
+    fn accepts(&self, timestamp: i64, fps: u32) -> bool {
+        let Some(last) = self.last_timestamp else {
+            return true;
+        };
+        // A late frame just before a boundary must not cause a tiny sample.
+        timestamp.saturating_sub(last) >= frame_period_hns(fps) / 2
+            && frame_slot(timestamp, fps) > self.used_slot
+    }
+
+    fn commit(&mut self, timestamp: i64, fps: u32) {
+        let slot = frame_slot(timestamp, fps);
+        // After four periods of silence, discard any unused budget. During
+        // motion, spend at most one missed slot, always on new input.
+        self.used_slot = match self.last_timestamp {
+            Some(last) if timestamp.saturating_sub(last) < 4 * frame_period_hns(fps) => {
+                (self.used_slot + 1).max(slot.saturating_sub(1))
+            }
+            _ => slot,
+        };
+        self.last_timestamp = Some(timestamp);
+    }
 }
 
 fn set_nv12_color(ty: &IMFMediaType) -> Result<(), String> {
@@ -104,7 +136,7 @@ pub struct H264Writer {
     frames: u64,
     dropped_frames: u64,
     first_timestamp: Option<i64>,
-    last_timestamp: Option<i64>,
+    pacer: FramePacer,
     pending: Option<IMFSample>,
     audio: Option<AudioStream>,
     device_manager: Option<IMFDXGIDeviceManager>,
@@ -295,7 +327,7 @@ impl H264Writer {
             frames: 0,
             dropped_frames: 0,
             first_timestamp: None,
-            last_timestamp: None,
+            pacer: FramePacer::default(),
             pending: None,
             audio,
             device_manager,
@@ -309,9 +341,9 @@ impl H264Writer {
         if capture_time_hns < 0 {
             return Err("Capture timestamp cannot be negative".into());
         }
-        if let (Some(origin), Some(last)) = (self.first_timestamp, self.last_timestamp) {
+        if let Some(origin) = self.first_timestamp {
             let timestamp = capture_time_hns.saturating_sub(origin);
-            if timestamp <= last || frame_slot(timestamp, self.fps) <= frame_slot(last, self.fps) {
+            if !self.pacer.accepts(timestamp, self.fps) {
                 self.dropped_frames += 1;
                 return Ok(false);
             }
@@ -377,7 +409,7 @@ impl H264Writer {
     ) -> Result<(), String> {
         let origin = *self.first_timestamp.get_or_insert(capture_time_hns);
         let timestamp = capture_time_hns.saturating_sub(origin);
-        if let Some(last) = self.last_timestamp {
+        if let Some(last) = self.pacer.last_timestamp {
             self.flush_pending(timestamp - last)?;
         }
         let sample =
@@ -391,7 +423,7 @@ impl H264Writer {
                 .map_err(|e| format!("Cannot timestamp video frame: {e}"))?;
         }
         self.pending = Some(sample);
-        self.last_timestamp = Some(timestamp);
+        self.pacer.commit(timestamp, self.fps);
         self.frames += 1;
         Ok(())
     }
@@ -402,7 +434,7 @@ impl H264Writer {
     pub fn repeat_static_if_needed(&mut self, capture_time_hns: i64) -> Result<(), String> {
         let (Some(origin), Some(last), Some(pending)) = (
             self.first_timestamp,
-            self.last_timestamp,
+            self.pacer.last_timestamp,
             self.pending.as_ref(),
         ) else {
             return Ok(());
@@ -477,19 +509,20 @@ impl H264Writer {
         self.dropped_frames
     }
     pub fn duration_seconds(&self) -> f64 {
-        self.last_timestamp
+        self.pacer
+            .last_timestamp
             .map(|last| (last + frame_period_hns(self.fps)) as f64 / HNS_PER_SECOND as f64)
             .unwrap_or(0.0)
     }
     pub fn final_duration_hns(&self, requested_hns: i64) -> i64 {
-        self.last_timestamp.map_or(0, |last| {
+        self.pacer.last_timestamp.map_or(0, |last| {
             requested_hns.max(last.saturating_add(frame_period_hns(self.fps)))
         })
     }
 
     pub fn finish_at(mut self, total_duration_hns: i64) -> Result<(), String> {
         let had_frames = self.frames > 0;
-        if let Some(last) = self.last_timestamp {
+        if let Some(last) = self.pacer.last_timestamp {
             let duration = self
                 .final_duration_hns(total_duration_hns)
                 .saturating_sub(last);
@@ -579,6 +612,67 @@ pub(crate) mod tests {
         assert_eq!(frame_slot(200_000, 60), 1);
         assert_eq!(frame_slot(10_000_000, 60), 60);
         assert_eq!(frame_slot(10_000_000, 30), 30);
+    }
+
+    #[test]
+    fn short_stalls_recover_on_real_frames_at_high_refresh_rates() {
+        for hz in [120, 144, 165, 240] {
+            let mut pacer = FramePacer::default();
+            let mut count = 0;
+            let mut old_count = 0;
+            let mut old_slot = None;
+            for index in 0..10 * hz {
+                // A brief compositor gap every half second, then fresh frames.
+                let phase = index % (hz / 2);
+                if (3..3 + (hz + 54) / 55).contains(&phase) {
+                    continue;
+                }
+                let time = index * HNS_PER_SECOND / hz;
+                let slot = frame_slot(time, 60);
+                if old_slot != Some(slot) {
+                    old_slot = Some(slot);
+                    old_count += 1;
+                }
+                if pacer.accepts(time, 60) {
+                    assert!(pacer.accepts(time, 60));
+                    if let Some(last) = pacer.last_timestamp {
+                        assert!(time - last >= frame_period_hns(60) / 2);
+                    }
+                    pacer.commit(time, 60);
+                    count += 1;
+                    assert!(count <= slot + 1);
+                    assert!(!pacer.accepts(time, 60));
+                    assert!(!pacer.accepts(time - 1, 60));
+                }
+            }
+            assert!(count > old_count, "{hz} Hz: {count} vs {old_count}");
+            assert_eq!(count, 600, "{hz} Hz");
+        }
+    }
+
+    #[test]
+    fn idle_gaps_expire_credit_and_regular_input_stays_capped() {
+        for fps in [30, 60] {
+            let mut pacer = FramePacer::default();
+            let period = frame_period_hns(fps);
+            pacer.commit(0, fps);
+            pacer.commit(10 * HNS_PER_SECOND, fps);
+            assert!(!pacer.accepts(10 * HNS_PER_SECOND + period / 2, fps));
+            assert!(pacer.accepts(10 * HNS_PER_SECOND + period, fps));
+
+            for hz in [30, 60, 75, 120, 144, 165, 240] {
+                let mut pacer = FramePacer::default();
+                let mut count = 0;
+                for index in 0..10 * hz {
+                    let time = index * HNS_PER_SECOND / hz;
+                    if pacer.accepts(time, fps) {
+                        pacer.commit(time, fps);
+                        count += 1;
+                    }
+                }
+                assert_eq!(count, 10 * hz.min(i64::from(fps)));
+            }
+        }
     }
 
     #[test]
