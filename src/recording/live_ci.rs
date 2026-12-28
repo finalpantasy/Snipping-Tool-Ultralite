@@ -15,6 +15,59 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Measure timing gaps, not just the average rate. Reset the previous paint
+/// on pause so an intentional pause never appears to be a producer stall.
+#[derive(Default)]
+struct GapStats {
+    last: Option<i64>,
+    over_20ms: u64,
+    over_33ms: u64,
+    max_hns: i64,
+}
+
+impl GapStats {
+    fn observe(&mut self, timestamp: i64) {
+        if let Some(previous) = self.last.replace(timestamp) {
+            let gap = timestamp.saturating_sub(previous);
+            if gap > 200_000 {
+                self.over_20ms += 1;
+            }
+            if gap > 333_333 {
+                self.over_33ms += 1;
+            }
+            self.max_hns = self.max_hns.max(gap);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.last = None;
+    }
+
+    fn report(&self, label: &str) {
+        eprintln!(
+            "{label}: {} gaps >20 ms, {} gaps >33.33 ms, max {:.2} ms",
+            self.over_20ms,
+            self.over_33ms,
+            self.max_hns as f64 / 10_000.0
+        );
+    }
+}
+
+#[test]
+fn timing_gaps_exclude_paused_intervals() {
+    let mut stats = GapStats::default();
+    for timestamp in [0, 100_000, 350_000, 800_000] {
+        stats.observe(timestamp);
+    }
+    stats.reset();
+    stats.observe(10_000_000);
+    stats.observe(10_050_000);
+
+    assert_eq!(stats.over_20ms, 2);
+    assert_eq!(stats.over_33ms, 1);
+    assert_eq!(stats.max_hns, 450_000);
+}
+
 struct SyntheticWindow {
     hwnd: HWND,
     dark: HBRUSH,
@@ -138,7 +191,9 @@ fn synthetic_window_live_60fps() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
     let path = std::env::temp_dir().join(format!("stul-live-ci-{}.mp4", std::process::id()));
-    let result = (|| {
+    // Final assertions can panic. Preserve their failure, but always clean up
+    // the generated MP4 and COM apartment before propagating it.
+    let result = std::panic::catch_unwind(|| {
         let window = SyntheticWindow::new()?;
         window.paint(0)?;
         let control = Arc::new(RecordingControl::new(Arc::new(AtomicBool::new(false))));
@@ -164,6 +219,7 @@ fn synthetic_window_live_60fps() {
             let mut resumed = false;
             let mut frame = 0u64;
             let mut active_paints = 0u64;
+            let mut paint_gaps = GapStats::default();
             let mut next = Instant::now();
             while !worker.is_finished() && began.elapsed() < Duration::from_secs(25) {
                 let now = Instant::now();
@@ -183,6 +239,7 @@ fn synthetic_window_live_60fps() {
                             return Err("Synthetic pause did not start".into());
                         }
                         paused = true;
+                        paint_gaps.reset();
                     }
                 }
                 if now >= next {
@@ -190,6 +247,7 @@ fn synthetic_window_live_60fps() {
                     window.paint(frame)?;
                     if ready_at.is_some() && (!paused || resumed) {
                         active_paints += 1;
+                        paint_gaps.observe((began.elapsed().as_nanos() / 100) as i64);
                     }
                     // DwmFlush synchronizes to composition. Only cap an unusually
                     // fast return; do not underdrive a 120/144/165 Hz display.
@@ -198,11 +256,11 @@ fn synthetic_window_live_60fps() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
-            Ok::<_, String>((paused, resumed, active_paints))
+            Ok::<_, String>((paused, resumed, active_paints, paint_gaps))
         })();
         control.request_stop();
         let capture = worker.join().map_err(|_| "WGC capture worker panicked")??;
-        let (paused, resumed, active_paints) = animation?;
+        let (paused, resumed, active_paints, paint_gaps) = animation?;
         assert!(paused && resumed, "Pause/Resume was not exercised");
         let seconds = capture.active_duration_hns as f64 / 10_000_000.0;
         let delivered = capture.capture_frames as f64 / seconds;
@@ -214,6 +272,7 @@ fn synthetic_window_live_60fps() {
             "WGC: {} unique submitted frames, {:.2}s active, {:.2} FPS, {} rate-limited, GPU surfaces={}",
             capture.capture_frames, seconds, delivered, capture.rate_limited_frames, capture.gpu_surfaces
         );
+        paint_gaps.report("Synthetic paint spacing");
         let metadata = inspect_mp4(&path)?;
         let decoded = read_decoded_frames(&path)?;
         let reported = f64::from(metadata.fps_numerator) / f64::from(metadata.fps_denominator);
@@ -222,6 +281,11 @@ fn synthetic_window_live_60fps() {
             "MP4: {} decoded frames, {decoded_rate:.2} FPS, media type rate {}/{} = {reported:.2} FPS",
             decoded.len(), metadata.fps_numerator, metadata.fps_denominator
         );
+        let mut decoded_gaps = GapStats::default();
+        for &(timestamp, _, _) in &decoded {
+            decoded_gaps.observe(timestamp);
+        }
+        decoded_gaps.report("Decoded sample spacing");
         // A source reader may report the actual mean rate for a VFR stream,
         // not the requested 60/1. Verify both real cadence and decode rate.
         assert!(metadata.width >= 320 && metadata.height >= 180);
@@ -255,8 +319,11 @@ fn synthetic_window_live_60fps() {
             "Media type mean rate outside 60 FPS tolerance: {reported:.2}"
         );
         Ok::<(), String>(())
-    })();
+    });
     let _ = std::fs::remove_file(&path);
     unsafe { CoUninitialize() };
-    result.unwrap();
+    match result {
+        Ok(result) => result.unwrap(),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
