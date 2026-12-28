@@ -396,7 +396,12 @@ mod tests {
         }
         assert_eq!(
             changes,
-            [Action::TogglePause, Action::None, Action::Stop, Action::None]
+            [
+                Action::TogglePause,
+                Action::None,
+                Action::Stop,
+                Action::None
+            ]
         );
     }
 
