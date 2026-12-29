@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:">
+<title>UL Play</title>
+<!-- Standalone viewer for completed UL Record MKVs. MIT license, same as the recorder. -->
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#101215;--text:#f3f6f7;--sub:#a1aab4;--mint:#76e1c0;--line:#30363c;font:15px/1.45 system-ui,"Segoe UI",sans-serif}
+body{margin:0;background:var(--bg);color:var(--text);height:100vh;height:100dvh}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:40px;padding:8px 13px;background:transparent;border:1px solid transparent;border-radius:9px;font-weight:550;white-space:nowrap;transition:background .12s,color .12s}
+button:disabled{opacity:.45;cursor:default}
+button:hover:enabled,select:hover{background:#2a2e34}
+button:active:enabled{background:#383f46}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;flex-shrink:0}
+strong{font-weight:650}
+#app{width:100%;height:100%;display:flex;flex-direction:column;background:var(--bg)}
+header{display:flex;gap:24px;align-items:center;padding:13px clamp(14px,2.2vw,32px);min-height:72px;border-bottom:1px solid var(--line)}
+.brand{display:flex;gap:10px;align-items:center;font-size:18px;letter-spacing:-.5px;white-space:nowrap}
+.brand svg{width:30px;height:30px;color:var(--mint)}
+#details{min-width:0;border-left:1px solid var(--line);padding-left:22px}
+#name{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px}
+#meta{color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#open{margin-left:auto;border-color:#3a4047;font-size:14px}
+#empty{display:grid;place-items:center;flex:1;min-height:0;padding:28px 20px;overflow:auto;background:radial-gradient(ellipse at center,#172326 0,transparent 68%)}
+.dropzone{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:clamp(26px,7vw,72px) 18px;border:1px dashed #425253;border-radius:22px;width:min(580px,100%);text-align:center}
+.dropzone>svg{color:var(--mint);width:74px;height:74px;stroke-width:1.6}
+h1{font-size:clamp(22px,3.7vw,32px);font-weight:620;letter-spacing:-.8px;margin:22px 0 5px}
+p{color:var(--sub);margin:0}
+#choose,#play{background:var(--mint);color:#10241d}
+#choose{font-size:15px;min-height:46px;margin-top:25px;padding-inline:20px}
+#choose:hover,#play:hover:enabled{background:#94f2d5}
+#privacy{display:flex;align-items:center;gap:7px;margin-top:25px;font-size:12px}
+#privacy svg{width:15px;height:15px}
+#error{color:#ffb8ac;margin:18px 0 0;max-width:364px;overflow-wrap:anywhere}
+#player{flex:1;min-height:0;display:flex;flex-direction:column}
+#stage{position:relative;flex:1;min-height:0;display:grid;place-items:center;isolation:isolate;overflow:hidden;background:#06080a}
+canvas{position:absolute;width:100%;height:100%;object-fit:contain;cursor:pointer}
+#status{position:absolute;top:16px;left:50%;transform:translateX(-50%);color:var(--text);background:#101215ed;padding:7px 15px;border-radius:20px;font-size:13px;white-space:nowrap;pointer-events:none}
+#loading{margin-top:12px;color:var(--mint);font-size:13px}
+#console{padding:3px clamp(12px,2vw,30px) 15px}
+#position{appearance:none;-webkit-appearance:none;width:100%;height:26px;display:block;margin:0;cursor:pointer;background:transparent;--t:0%}
+#position::-webkit-slider-runnable-track{height:5px;border-radius:5px;background:linear-gradient(to right,var(--mint) 0 var(--t),#353d45 var(--t) 100%)}
+#position::-webkit-slider-thumb{appearance:none;height:14px;width:14px;border-radius:100%;background:var(--mint);margin-top:-4.5px}
+#position::-moz-range-track{height:5px;border-radius:5px;background:#353d45}
+#position::-moz-range-progress{height:5px;background:var(--mint)}
+#position::-moz-range-thumb{height:14px;width:14px;border:0;border-radius:50%;background:var(--mint)}
+.row{display:flex;align-items:center;gap:5px;padding-top:6px}
+.icon{width:41px;height:41px;padding:0}
+#play{border-radius:50%;margin-right:6px}
+#time{margin:0 8px;font:500 13px/1.3 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+#end{color:var(--sub)}
+#speed{margin-left:auto;background:transparent;border:0;font-size:14px;padding:7px 3px;max-width:84px}
+#speed option{background:var(--bg)}
+#save{font-size:14px}
+#zoom{font-size:13px;font-weight:650;letter-spacing:.3px}
+#zoom[aria-pressed="true"]{color:var(--mint);background:#1c3530}
+#stage.actual{display:block;overflow:auto;overscroll-behavior:contain}
+#stage.actual canvas{display:block;position:relative;width:auto;height:auto;margin:auto;cursor:grab;touch-action:none}
+#stage.actual canvas:active{cursor:grabbing}
+#stage.actual #status{position:fixed;top:85px;z-index:1}
+#app:fullscreen header{display:none}
+#app:fullscreen #console{background:#090b0d}
+body.dragging:after{content:"Drop your recording";position:fixed;inset:15px;display:grid;place-items:center;pointer-events:none;background:#101b1ae8;border:2px dashed var(--mint);border-radius:18px;color:var(--mint);font-size:clamp(18px,3.4vw,36px);font-weight:600}
+@media(max-width:700px){
+  header{gap:12px;min-height:62px;padding-block:10px}
+  #details{padding-left:12px}
+  #app.playing-file .brand span,#open span,#save span{display:none}
+  #save,#open{padding:8px}
+  #time{font-size:12px;margin-inline:5px}
+  #meta{font-size:11px}
+  .row{gap:3px}
+}
+@media(max-width:530px){
+  #console{padding:3px 10px 10px}
+  .row{flex-wrap:wrap;justify-content:space-between}
+  #time{order:-1;width:100%;margin:0 0 8px;text-align:center}
+  #speed{margin:0;max-width:64px}
+  #play{margin:0}
+  #meta{white-space:normal}
+}
+@media(max-width:365px){
+  .row{gap:1px}
+  .row .icon,#save{width:37px;height:40px;padding:0}
+  #speed{max-width:62px;font-size:13px}
+}
+@media(max-height:455px){
+  header{min-height:48px;padding-block:4px}
+  #console{padding:0 9px 5px}
+  .row{padding-top:1px}
+  #empty{padding:7px}
+  .dropzone{padding:8px}
+  .dropzone>svg{display:none}
+  #choose,#privacy,h1{margin-top:10px}
+}
+</style>
+</head>
+<body>
+<main id="app">
+  <input type="file" id="file" accept=".mkv,video/x-matroska" hidden>
+  <header>
+    <strong class="brand">
+      <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M10 3H6a3 3 0 0 0-3 3v4M18 3h4a3 3 0 0 1 3 3v4M3 18v4a3 3 0 0 0 3 3h4M25 18v4a3 3 0 0 1-3 3h-4"/><path d="M11 8.5v11l9-5.5Z" fill="currentColor"/></svg>
+      <span>UL Play</span>
+    </strong>
+    <div id="details" hidden><strong id="name"></strong><div id="meta"></div></div>
+    <button id="open" type="button" aria-label="Open another recording" title="Open another recording" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v1M3 19l3-8h16l-3 9H4Z"/></svg><span>Open clip</span></button>
+  </header>
+  <section id="empty">
+    <div class="dropzone">
+      <svg aria-hidden="true" viewBox="0 0 72 72"><rect x="7" y="11" width="58" height="47" rx="9" opacity=".22" transform="rotate(-11 36 35)"/><rect x="6" y="14" width="60" height="45" rx="8" fill="#192c2a"/><path d="M31 27v19l16-9.5Z" fill="currentColor"/></svg>
+      <h1>Open a recording</h1>
+      <p>Drop an MKV file from UL Record here</p>
+      <button id="choose" type="button">Choose a recording</button>
+      <p id="loading" role="status" hidden></p>
+      <p id="error" role="alert" hidden></p>
+      <p id="privacy"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>Playback stays on this device</p>
+    </div>
+  </section>
+  <section id="player" aria-label="Lossless clip" hidden>
+    <div id="stage">
+      <canvas width="1" height="1" aria-label="Recorded screen"></canvas>
+      <div id="status" role="status" hidden></div>
+    </div>
+    <div id="console">
+      <input type="range" id="position" aria-label="Playback position" min="0" max="1" step="1" value="0">
+      <div class="row">
+        <button type="button" class="icon" id="play" aria-label="Play" title="Play (Space)" disabled>
+          <svg id="triangle" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor"/></svg>
+          <svg id="bars" aria-hidden="true" viewBox="0 0 24 24" hidden><path d="M8 5v14M16 5v14" stroke-width="4"/></svg>
+        </button>
+        <button type="button" class="icon" id="back" aria-label="Previous frame" title="Previous frame (comma)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 5v14M19 5v14L9 12Z"/></svg></button>
+        <button type="button" class="icon" id="next" aria-label="Next frame" title="Next frame (period)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 5v14M5 5v14l10-7Z"/></svg></button>
+        <div id="time"><span id="elapsed">0:00.00</span><span id="end"></span></div>
+        <select id="speed" aria-label="Playback speed" title="Playback speed">
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+        </select>
+        <button type="button" id="zoom" class="icon" aria-label="Actual size" aria-pressed="false" title="Actual size (Z)">1:1</button>
+        <button type="button" id="save" aria-label="Save frame as PNG" title="Save this frame at original resolution">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M8 6l2-3h4l2 3"/><circle cx="12" cy="13" r="4"/></svg>
+          <span>Save frame</span>
+        </button>
+        <button type="button" class="icon" id="full" aria-label="Full screen" title="Full screen (F)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </div>
+    </div>
+  </section>
+<script id="ul-core">
+"use strict";
+// Deliberately narrow reader for UL Record. Packets use 100 µs time units.
+// File offsets stay in a small index. A sliding window keeps long movies off the heap.
+class ULClip {
+  constructor(file) {
+    this.file=file;
+    this.packets=[];
+    this.current=-1;
+    this.start=0;
+    this.cache=new Uint8Array(0);
+  }
+  static async open(file,onProgress=()=>{},active=()=>true) {
+    try { new DecompressionStream("deflate-raw") }
+    catch { throw Error("This browser needs support for raw DEFLATE. Try a current version of Edge or Chrome.") }
+    if (new Uint8Array(new Uint32Array([1]).buffer)[0]!==1) throw Error("This browser uses a different pixel order.");
+    const clip=new ULClip(file);
+    await clip.index(onProgress,active);
+    return clip;
+  }
+  check(ok,why="This is not a complete UL Record movie.") {
+    if (!ok) throw Error(why);
+  }
+  async read(pos,len) {
+    this.check(pos>=0 && len>=0 && pos+len<=this.file.size && Number.isSafeInteger(pos+len));
+    if (pos<this.start || pos+len>this.start+this.cache.length) {
+      const next=await this.file.slice(pos,pos+Math.max(len,1024*1024)).arrayBuffer();
+      this.check(next.byteLength>=len);
+      this.start=pos;
+      this.cache=new Uint8Array(next);
+    }
+    return this.cache.subarray(pos-this.start,pos+len-this.start);
+  }
+  async element(pos,end) {
+    const data=await this.read(pos,Math.min(12,end-pos));
+    const width=b=>Math.clz32(b)-23;
+    const n=width(data[0]);
+    this.check(n>=1 && n<=4);
+    let id=0;
+    for (let i=0;i<n;i++) id=id*256+data[i];
+    const count=width(data[n]);
+    this.check(count>=1 && count<=8 && n+count<=data.length);
+    let size=data[n] & (255>>count);
+    for (let i=1;i<count;i++) size=size*256+data[n+i];
+    const offset=pos+n+count;
+    this.check(Number.isSafeInteger(offset+size) && offset+size<=end);
+    return {id,offset,len:size,end:offset+size};
+  }
+  async children(parent) {
+    const entries=new Map();
+    for(let p=parent.offset;p<parent.end;) {
+      const item=await this.element(p,parent.end);
+      this.check(entries.size<64 && !entries.has(item.id));
+      entries.set(item.id,item);
+      p=item.end;
+    }
+    return entries;
+  }
+  async value(item,max=8) {
+    this.check(item && item.len>=1 && item.len<=max);
+    return this.read(item.offset,item.len);
+  }
+  async uint(item) {
+    let value=0;
+    for (const b of await this.value(item)) value=value*256+b;
+    this.check(Number.isSafeInteger(value));
+    return value;
+  }
+  async info(parent) {
+    const fields=await this.children(parent);
+    const writer=await this.value(fields.get(0x5741),32);
+    this.check(String.fromCharCode(...writer)==="ul-record" && await this.uint(fields.get(0x2ad7b1))===100000);
+    const d=await this.value(fields.get(0x4489));
+    this.check(d.length===8);
+    this.duration=new DataView(d.buffer,d.byteOffset,8).getFloat64(0,false);
+    this.check(this.duration>0 && this.duration<Number.MAX_SAFE_INTEGER);
+  }
+  async track(parent) {
+    const entries=await this.children(parent);
+    this.check(entries.size===1 && entries.has(0xae));
+    const track=await this.children(entries.get(0xae));
+    this.check(await this.uint(track.get(0xd7))===1 && await this.uint(track.get(0x83))===1);
+    const codec=await this.value(track.get(0x63a2),40);
+    this.check(codec.length===40 && String.fromCharCode(...codec.subarray(16,20))==="ZMBV",
+      "Choose a ZMBV movie made by UL Record.");
+    const header=new DataView(codec.buffer,codec.byteOffset,codec.byteLength);
+    const w=header.getUint32(4,true),h=header.getUint32(8,true);
+    this.check(w>0 && h>0 && w<=16384 && h<=16384 && w*h<=8192*4320 && header.getUint16(14,true)===32);
+    this.check(track.has(0xe0));
+    const dims=await this.children(track.get(0xe0));
+    this.check(w===await this.uint(dims.get(0xb0)) && h===await this.uint(dims.get(0xba)));
+    this.width=w;
+    this.height=h;
+    this.table=Math.ceil(Math.ceil(w/16)*Math.ceil(h/16)/2)*4;
+    this.deltaMax=this.table+Math.min(6*1024*1024,w*h*4);
+  }
+  async cluster(parent) {
+    const clock=await this.element(parent.offset,parent.end);
+    this.check(clock.id===0xe7);
+    const base=await this.uint(clock);
+    for (let pos=clock.end;pos<parent.end;) {
+      const item=await this.element(pos,parent.end);
+      this.check(item.id===0xa3 && item.len>=10 && this.packets.length<2_000_000);
+      const data=await this.read(item.offset,5);
+      this.check(data[0]===0x81 && (data[3]===0x80 || data[3]===0));
+      const key=Boolean(data[3]);
+      this.check(data[4]===(key?1:0));
+      const max=key?this.width*this.height*4:this.deltaMax;
+      this.check(item.len<=max*1.02+512);
+      const time=base+(data[1]<<8)+data[2];
+      const last=this.packets.at(-1);
+      // Block times round to the nearest 100 µs. Segment duration retains
+      // fractions, so the last block can round up by less than half a tick.
+      this.check((last?time>last.time:key && time===0) && time<this.duration+0.5 && data[1]<128);
+      this.packets.push({offset:item.offset+4,len:item.len-4,time,key,anchor:key?this.packets.length:last.anchor});
+      pos=item.end;
+    }
+  }
+  async index(progress,active) {
+    const ebml=await this.element(0,this.file.size);
+    this.check(ebml.id===0x1a45dfa3 && ebml.len<4096);
+    const segment=await this.element(ebml.end,this.file.size);
+    this.check(segment.id===0x18538067 && segment.end===this.file.size);
+    let cues=false;
+    for (let pos=segment.offset;pos<segment.end;) {
+      if (!active()) throw Error("File selection changed.");
+      const el=await this.element(pos,segment.end);
+      switch(el.id) {
+        case 0x114d9b74: this.check(pos===segment.offset); break;
+        case 0x1549a966: this.check(!this.duration); await this.info(el); break;
+        case 0x1654ae6b: this.check(!this.width); await this.track(el); break;
+        case 0x1f43b675: this.check(this.width && this.duration); await this.cluster(el); break;
+        case 0x1c53bb6b: this.check(el.end===segment.end); cues=true; break;
+        default: this.check(false);
+      }
+      pos=el.end;
+      progress(pos/segment.end);
+    }
+    this.check(cues && this.packets.length>0);
+    // Leave one selectable tick for the last frame, even on immediate Stop.
+    this.duration=Math.max(Math.round(this.duration),this.packets.at(-1).time+1);
+    this.rgba=new Uint8ClampedArray(this.width*this.height*4);
+    this.pixels=new Uint32Array(this.rgba.buffer);
+    this.next=new Uint32Array(this.pixels.length);
+    this.delta=new Uint8Array(this.deltaMax+32768);
+    this.prefix=new Uint8Array(32773);
+    this.history=0;
+    this.full={x:0,y:0,w:this.width,h:this.height};
+  }
+  indexAt(t) {
+    let lo=0,hi=this.packets.length;
+    while (lo+1<hi) {
+      const mid=(lo+hi)>>>1;
+      if (this.packets[mid].time<=t) lo=mid;
+      else hi=mid;
+    }
+    return lo;
+  }
+  // UL Record sync-flushes DEFLATE on each frame. Recreate the preceding
+  // 32 KiB history as a stored block and append an empty final block.
+  // This works with the browser's native single-stream inflater. Never
+  // retain a video's whole decompressed stream.
+  async unpack(packet,key) {
+    const n=packet.length;
+    const start=key?9:1;
+    this.check(n>=start+4 && packet[n-4]===0 && packet[n-3]===0 && packet[n-2]===255 && packet[n-1]===255);
+    if (key) {
+      this.check([1,0,1,1,8,16,16].every((v,i)=>packet[i]===v));
+      this.check((packet[7]&15)===8 && (packet[8]&32)===0 && ((packet[7]*256+packet[8])%31)===0);
+    }
+    const dict=key?0:this.history;
+    const prefix=this.prefix.subarray(0,dict+5);
+    const input=new ReadableStream({start(s) {
+      if(dict) s.enqueue(prefix);
+      s.enqueue(packet.subarray(start));
+      s.enqueue(new Uint8Array([1,0,0,255,255]));
+      s.close();
+    }});
+    const reader=input.pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+    const dest=key?new Uint8Array(this.next.buffer):this.delta;
+    let total=0;
+    for (;;) {
+      const {value,done}=await reader.read();
+      if (done) break;
+      if (total+value.length>dest.length) {
+        await reader.cancel();
+        this.check(false,"Decoded frame exceeds the video dimensions.");
+      }
+      dest.set(value,total);
+      total+=value.length;
+    }
+    this.check(key?total===dest.length:total>=dict+this.table && total-dict<=this.deltaMax);
+    const keep=Math.min(total,32768);
+    this.prefix.set([0,keep,keep>>>8,~keep,~(keep>>>8)]);
+    this.prefix.set(dest.subarray(total-keep,total),5);
+    this.history=keep;
+    return dest.subarray(dict,total);
+  }
+  patch(bytes) {
+    const w=this.width,h=this.height,src=this.pixels,dest=this.next;
+    const words=new Uint32Array(bytes.buffer,bytes.byteOffset,bytes.length>>>2);
+    const columns=Math.ceil(w/16);
+    this.check(bytes.length%4===0);
+    let cursor=this.table>>>2,x1=w,y1=h,x2=0,y2=0;
+    // Decode all translated tiles against the same prior picture before
+    // overwriting any reference pixels. Adjacent equal vectors share a copy.
+    for(let y=0;y<h;y+=16) {
+      const rows=Math.min(h-y,16);
+      let i=(y>>>4)*columns*2;
+      for(let x=0;x<w;i+=2,x+=16) {
+        const a=bytes[i],b=bytes[i+1];
+        if ((a|b)===0) continue;
+        const left=x,dx=(a<<24)>>25,dy=(b<<24)>>25;
+        this.check((b&1)===0);
+        if ((a&1)===0) {
+          while(x+16<w && a===bytes[i+2] && b===bytes[i+3]) {x+=16; i+=2}
+        }
+        const right=Math.min(w,x+16),cols=right-left;
+        this.check(left+dx>=0 && right+dx<=w && y+dy>=0 && y+dy+rows<=h);
+        x1=Math.min(x1,left);
+        x2=Math.max(x2,right);
+        y1=Math.min(y1,y);
+        y2=y+rows;
+        let to=y*w+left,from=to+dy*w+dx;
+        if ((a&1)!==0) {
+          this.check(cursor+cols*rows<=words.length);
+          for(let r=0;r<rows;r++,to+=w,from+=w) {
+            for(let c=0;c<cols;c++) {
+              const res=words[cursor++];
+              dest[to+c]=src[from+c]^((res&255)<<16)^(res&65280)^((res>>>16)&255);
+            }
+          }
+        } else {
+          for(let r=0;r<rows;r++,to+=w,from+=w) dest.set(src.subarray(from,from+cols),to);
+        }
+      }
+    }
+    this.check(cursor===words.length);
+    if(x2===0) return {x:0,y:0,w:0,h:0};
+    if (x1===0 && x2===w) src.set(dest.subarray(y1*w,y2*w),y1*w);
+    else for(let y=y1;y<y2;y++) {
+      src.set(dest.subarray(y*w+x1,y*w+x2),y*w+x1);
+    }
+    return {x:x1,y:y1,w:x2-x1,h:y2-y1};
+  }
+  async decode(i) {
+    const p=this.packets[i];
+    const raw=await this.unpack(await this.read(p.offset,p.len),p.key);
+    let dirty;
+    if (p.key) {
+      const src=this.next;
+      for (let j=0;j<src.length;j++) {
+        const v=src[j];
+        src[j]=0xff000000|((v&255)<<16)|(v&65280)|((v>>>16)&255);
+      }
+      this.pixels.set(src);
+      dirty=this.full;
+    } else {
+      dirty=this.patch(raw);
+    }
+    this.current=i;
+    return dirty;
+  }
+  async frame(target,active=()=>true,progress=()=>{}) {
+    this.check(Number.isInteger(target) && target>=0 && target<this.packets.length);
+    if (!active()) return null;
+    const k=this.packets[target].anchor;
+    if (this.current>target || this.current<k) this.current=k-1;
+    let dirty=null,last=performance.now();
+    while (this.current<target) {
+      const patch=await this.decode(this.current+1);
+      // A scaled display may advance several packets per refresh. Redraw
+      // just their union. A seek via a keyframe includes the entire image.
+      if (patch.w && dirty!==this.full) {
+        if (!dirty || patch===this.full) dirty=patch;
+        else {
+          const x=Math.min(dirty.x,patch.x),y=Math.min(dirty.y,patch.y);
+          dirty={x,y,w:Math.max(dirty.x+dirty.w,patch.x+patch.w)-x,
+                     h:Math.max(dirty.y+dirty.h,patch.y+patch.h)-y};
+        }
+      }
+      if (!active()) return null;
+      if (this.current<target && performance.now()-last>25) {
+        progress(this.current);
+        await new Promise(resolve=>setTimeout(resolve,0));
+        if (!active()) return null;
+        last=performance.now();
+      }
+    }
+    return dirty??{x:0,y:0,w:0,h:0};
+  }
+}
+</script>
+<script>
+"use strict";
+const byId=id=>document.getElementById(id);
+const canvas=document.querySelector("canvas");
+const ctx=canvas.getContext("2d",{alpha:false});
+const position=byId("position");
+let session=null,revision=0;
+function text(id,str) {
+  const el=byId(id);
+  if (el.textContent!==str) el.textContent=str;
+}
+function message(id,str="") {
+  text(id,str);
+  byId(id).hidden=!str;
+}
+function format(t,decimal=true) {
+  const seconds=Math.floor(t/10000),pad=n=>String(n).padStart(2,"0");
+  const h=Math.floor(seconds/3600),m=Math.floor((seconds%3600)/60);
+  return (h?h+":"+pad(m):m)+":"+pad(seconds%60)+(decimal?"."+pad(Math.floor(t%10000/100)):"");
+}
+function closeClip() {
+  if(session) session.pause();
+  session=null;
+  document.title="UL Play";
+  byId("app").classList.remove("playing-file");
+  byId("player").hidden=byId("details").hidden=byId("open").hidden=true;
+  byId("empty").hidden=false;
+  byId("play").disabled=true;
+  zoom(false);
+  canvas.width=canvas.height=1;
+  message("status");
+  message("loading");
+  message("error");
+}
+function fail(reason) {
+  closeClip();
+  message("error",reason.message||"Unable to read this recording.");
+}
+class Player {
+  constructor(clip) {
+    this.clip=clip;
+    this.time=0;
+    this.playing=false;
+    this.seekPending=false;
+    this.busy=false;
+    this.shown=-1;
+    this.request=null;
+    this.scrub=false;
+    this.frameTime=0;
+    this.tick=this.tick.bind(this);
+    this.image=new ImageData(clip.rgba,clip.width,clip.height);
+  }
+  setTime(t) {
+    this.time=Math.max(0,Math.min(this.clip.duration,Math.round(t)));
+    this.indicate(this.time);
+  }
+  indicate(t) {
+    const label=format(t);
+    text("elapsed",label);
+    position.value=t;
+    position.setAttribute("aria-valuetext",label);
+    position.style.setProperty("--t",(100*t/this.clip.duration)+"%");
+  }
+  restartClock() {
+    this.base=this.time;
+    this.stamp=performance.now();
+  }
+  playPauseUI() {
+    const action=this.playing?"Pause":"Play";
+    byId("play").setAttribute("aria-label",action);
+    byId("play").title=action+" (Space)";
+    byId("triangle").toggleAttribute("hidden",this.playing);
+    byId("bars").toggleAttribute("hidden",!this.playing);
+  }
+  pause() {
+    this.playing=false;
+    cancelAnimationFrame(this.timer);
+    this.playPauseUI();
+  }
+  toggle() {
+    if(this.playing) {this.pause();return}
+    if(this.time>=this.clip.duration) this.seek(0);
+    this.playing=true;
+    this.playPauseUI();
+    this.restartClock();
+    this.timer=requestAnimationFrame(this.tick);
+  }
+  tick() {
+    if (session!==this || !this.playing) return;
+    if (!this.scrub && !this.seekPending && !this.busy) {
+      const wall=this.base+(performance.now()-this.stamp)*10*Number(byId("speed").value);
+      // Never start a long seek as a result of a stalled display frame.
+      const limit=this.clip.packets[this.shown+4]?.time??this.clip.duration;
+      this.setTime(Math.min(wall,limit));
+      if (wall>limit) this.restartClock();
+      const target=this.clip.indexAt(this.time);
+      if (target!==this.shown) this.draw(target);
+      if (this.time>=this.clip.duration) {this.pause();return}
+    }
+    this.timer=requestAnimationFrame(this.tick);
+  }
+  async draw(index) {
+    this.request=index;
+    if (this.busy) return;
+    this.busy=true;
+    const active=()=>session===this && this.request===null;
+    try {
+      while(this.request!==null && session===this) {
+        const target=this.request;
+        this.request=null;
+        const started=performance.now();
+        const first=Math.max(0,this.clip.packets[target].anchor);
+        // A superseded seek can leave the decoder ahead of the canvas.
+        const synced=this.shown===this.clip.current;
+        const part=await this.clip.frame(target,active,i=>{
+          if(this.seekPending && performance.now()-started>200) {
+            message("status","Seeking · "+Math.floor((i-first+1)*100/(target-first+1))+"%");
+          }
+        });
+        if (!part || !active()) continue;
+        const rect=synced?part:this.clip.full;
+        if (rect.w) ctx.putImageData(this.image,0,0,rect.x,rect.y,rect.w,rect.h);
+        this.shown=target;
+        this.frameTime=this.clip.packets[target].time;
+        message("status");
+        if (this.seekPending) {
+          this.seekPending=false;
+          this.restartClock();
+          byId("save").disabled=false;
+        }
+      }
+    } catch(error) {
+      if (session===this) fail(error);
+    } finally {
+      this.busy=false;
+    }
+  }
+  seek(t) {
+    this.scrub=false;
+    this.seekPending=true;
+    byId("save").disabled=true;
+    this.setTime(t);
+    this.draw(this.clip.indexAt(this.time));
+  }
+  step(delta) {
+    this.pause();
+    const i=Math.max(0,Math.min(this.clip.packets.length-1,this.clip.indexAt(this.time)+delta));
+    this.seek(this.clip.packets[i].time);
+  }
+}
+async function loadMovie(file) {
+  if(!file) return;
+  const id=++revision,active=()=>id===revision;
+  closeClip();
+  message("loading","Reading recording…");
+  try {
+    const clip=await ULClip.open(file,p=>{
+      if (active()) message("loading","Reading recording · "+Math.floor(p*100)+"%");
+    },active);
+    if(!active()) return;
+    const player=session=new Player(clip);
+    canvas.width=clip.width;
+    canvas.height=clip.height;
+    player.pause();
+    byId("save").disabled=true;
+    message("loading","Opening first frame…");
+    await player.draw(0);
+    if (!active() || session!==player) return;
+    text("name",file.name);
+    byId("name").title=file.name;
+    document.title=file.name+" · UL Play";
+    text("meta",clip.width+" × "+clip.height+" · "+(file.size/1e6).toFixed(2)+" MB · "+clip.packets.length.toLocaleString()+" frames");
+    byId("app").classList.add("playing-file");
+    position.max=clip.duration;
+    text("end"," / "+format(clip.duration,false));
+    byId("speed").value="1";
+    player.setTime(0);
+    byId("empty").hidden=true;
+    byId("play").disabled=byId("save").disabled=false;
+    byId("player").hidden=byId("details").hidden=byId("open").hidden=false;
+    message("loading");
+  } catch(error) { if(active()) fail(error) }
+}
+function saveFrame() {
+  const player=session;
+  if (!player || player.seekPending) return;
+  player.pause();
+  const name=player.clip.file.name.replace(/\.mkv$/i,"")+"-"+String(player.shown+1).padStart(5,"0")+".png";
+  canvas.toBlob(blob=>{
+    if (!blob) {message("status","Could not save this frame.");return}
+    const link=document.createElement("a");
+    link.download=name;
+    link.href=URL.createObjectURL(blob);
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  },"image/png");
+}
+async function fullScreen() {
+  try {
+    if(document.fullscreenElement) await document.exitFullscreen();
+    else await byId("app").requestFullscreen();
+  } catch { message("status","Full screen is unavailable.") }
+}
+byId("full").hidden=!document.fullscreenEnabled;
+document.addEventListener("fullscreenchange",()=>{
+  const label=document.fullscreenElement?"Exit full screen":"Full screen";
+  byId("full").setAttribute("aria-label",label);
+  byId("full").title=label+" (F)";
+});
+byId("full").onclick=fullScreen;
+byId("save").onclick=saveFrame;
+const stage=byId("stage");
+let pan=null;
+function zoom(active) {
+  pan=null;
+  stage.classList.toggle("actual",active);
+  byId("zoom").setAttribute("aria-pressed",String(active));
+  byId("zoom").title=active?"Fit to window (Z)":"Actual size (Z)";
+  text("zoom",active?"Fit":"1:1");
+  stage.scrollLeft=active?(canvas.width-stage.clientWidth)/2:0;
+  stage.scrollTop=active?(canvas.height-stage.clientHeight)/2:0;
+}
+byId("zoom").onclick=()=>zoom(!stage.classList.contains("actual"));
+canvas.onpointerdown=e=>{
+  if(!stage.classList.contains("actual") || !e.isPrimary || e.button!==0) return;
+  canvas.setPointerCapture(e.pointerId);
+  pan={id:e.pointerId,x:e.clientX+stage.scrollLeft,y:e.clientY+stage.scrollTop};
+};
+canvas.onpointermove=e=>{
+  if(!pan || e.pointerId!==pan.id) return;
+  stage.scrollLeft=pan.x-e.clientX;
+  stage.scrollTop=pan.y-e.clientY;
+};
+canvas.onlostpointercapture=()=>{pan=null};
+byId("choose").onclick=byId("open").onclick=()=>byId("file").click();
+byId("file").onchange=e=>{
+  const file=e.target.files[0];
+  e.target.value="";
+  loadMovie(file);
+};
+byId("play").onclick=()=>session?.toggle();
+canvas.onclick=()=>{if(!stage.classList.contains("actual"))session?.toggle()};
+byId("back").onclick=()=>session?.step(-1);
+byId("next").onclick=()=>session?.step(1);
+byId("speed").onchange=()=>session?.restartClock();
+position.oninput=()=>{
+  if (session) {
+    session.scrub=true;
+    session.indicate(position.valueAsNumber);
+  }
+};
+position.onchange=()=>session?.seek(position.valueAsNumber);
+position.addEventListener("pointercancel",()=>{if (session?.scrub) session.seek(session.time)});
+position.addEventListener("blur",()=>{if (session?.scrub) session.seek(position.valueAsNumber)});
+document.addEventListener("visibilitychange",()=>{if(document.hidden) session?.pause()});
+document.addEventListener("keydown",e=>{
+  if(!session || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName==="SELECT") return;
+  const key=e.key.toLowerCase();
+  if (key===" " && e.target.tagName==="BUTTON") return;
+  if(e.target===position && ["arrowleft","arrowright","home","end"].includes(key)) {
+    e.preventDefault();
+    session.seek(key==="home"?0:key==="end"?session.clip.duration:session.time+(key==="arrowright"?50000:-50000));
+    return;
+  }
+  const keys={
+    " ":()=>session.toggle(), k:()=>session.toggle(),
+    ",":()=>session.step(-1), ".":()=>session.step(1),
+    arrowleft:()=>session.seek(session.time-50000), arrowright:()=>session.seek(session.time+50000),
+    home:()=>session.seek(0), end:()=>session.seek(session.clip.duration), f:fullScreen,
+    z:()=>byId("zoom").click()
+  };
+  if(Object.hasOwn(keys,key)) {
+    e.preventDefault();
+    if(!e.repeat || key==="arrowright" || key==="arrowleft") keys[key]();
+  }
+});
+document.addEventListener("dragover",e=>{
+  e.preventDefault();
+  if(e.dataTransfer.types.includes("Files")) document.body.classList.add("dragging");
+});
+document.addEventListener("dragleave",e=>{if(!e.relatedTarget) document.body.classList.remove("dragging")});
+document.addEventListener("drop",e=>{
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  loadMovie(e.dataTransfer.files[0]);
+});
+</script>
+</main>
+</body>
+</html>

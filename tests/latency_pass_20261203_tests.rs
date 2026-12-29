@@ -52,9 +52,12 @@ fn editor_controls_with_carried_icon_cache_match_a_fresh_editor() {
 }
 
 #[cfg(target_os = "windows")]
+#[path = "support/capture_rect_before.rs"]
+mod before;
+
+#[cfg(target_os = "windows")]
 mod capture {
-    #[path = "../support/capture_rect_before.rs"]
-    mod before;
+    use super::before;
     use snipping_tool_ul::capture::{capture_dc_region, ScreenRect};
     use windows::Win32::Graphics::Gdi::*;
 
