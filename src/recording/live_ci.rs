@@ -10,7 +10,6 @@ use std::sync::{atomic::AtomicBool, Arc};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -148,8 +147,9 @@ impl SyntheticWindow {
             if background == 0 || marker_fill == 0 || bar_fill == 0 {
                 return Err("Cannot fill synthetic window".into());
             }
-            let _ = GdiFlush();
-            DwmFlush().map_err(|e| e.to_string())?;
+            if !GdiFlush().as_bool() {
+                return Err("Cannot flush synthetic window drawing".into());
+            }
         }
         Ok(())
     }
@@ -171,6 +171,30 @@ impl Drop for SyntheticWindow {
             let _ = DeleteObject(self.light);
         }
     }
+}
+
+// The source must keep animating independently of the recorder. Waiting for
+// DwmFlush after every GDI paint can halve its rate during window capture.
+// Feed two updates per target period and let WGC timestamp actual deliveries.
+const PAINT_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 120);
+
+fn next_paint(previous: Instant, now: Instant) -> Instant {
+    let next = previous + PAINT_PERIOD;
+    if next <= now {
+        // Skip missed deadlines instead of bursting to catch up.
+        now + PAINT_PERIOD
+    } else {
+        next
+    }
+}
+
+#[test]
+fn paint_deadlines_absorb_jitter_and_skip_stalls() {
+    let start = Instant::now();
+    let late = start + Duration::from_millis(1);
+    assert_eq!(next_paint(start, late), start + PAINT_PERIOD);
+    let stalled = start + PAINT_PERIOD * 4;
+    assert_eq!(next_paint(start, stalled), stalled + PAINT_PERIOD);
 }
 
 #[test]
@@ -249,11 +273,9 @@ fn synthetic_window_live_60fps() {
                         active_paints += 1;
                         paint_gaps.observe((began.elapsed().as_nanos() / 100) as i64);
                     }
-                    // DwmFlush synchronizes to composition. Only cap an unusually
-                    // fast return; do not underdrive a 120/144/165 Hz display.
-                    next = now + Duration::from_millis(4);
+                    next = next_paint(next, now);
                 } else {
-                    std::thread::sleep(Duration::from_millis(1));
+                    std::thread::sleep(next - now);
                 }
             }
             Ok::<_, String>((paused, resumed, active_paints, paint_gaps))
@@ -266,7 +288,7 @@ fn synthetic_window_live_60fps() {
         let delivered = capture.capture_frames as f64 / seconds;
         let paint_rate = active_paints as f64 / seconds;
         eprintln!(
-            "Synthetic window: {active_paints} DwmFlush-completed active paints, {paint_rate:.2} paints/s"
+            "Synthetic window: {active_paints} GDI-flushed active paints, {paint_rate:.2} paints/s"
         );
         eprintln!(
             "WGC: {} unique submitted frames, {:.2}s active, {:.2} FPS, {} rate-limited, GPU surfaces={}",
