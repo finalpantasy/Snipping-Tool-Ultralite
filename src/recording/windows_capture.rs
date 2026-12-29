@@ -290,8 +290,8 @@ fn capture_time(
     let next = i128::from(origin) + slot * 10_000_000 / rate;
     let next = i64::try_from(next).unwrap_or(i64::MAX);
     if raw.saturating_sub(now) <= period {
-        // Allow at most a quarter frame (4.17 ms) in either direction.
-        return Some(if mapped.abs_diff(next) <= (period / 4) as u64 {
+        // Allow at most half a frame (8.33 ms) in either direction.
+        return Some(if mapped.abs_diff(next) <= (period / 2) as u64 {
             next
         } else {
             mapped
@@ -340,7 +340,7 @@ mod capture_time_tests {
         let mut last = Some((0, 0));
         for i in 1..=600 {
             let target = i * 10_000_000 / 60;
-            let raw = target + if i % 2 == 0 { 35_000 } else { -35_000 };
+            let raw = target + if i % 2 == 0 { 70_000 } else { -70_000 };
             let pts = capture_time(&t, 0, last, raw, raw, 60).unwrap();
             assert_eq!(pts, target);
             last = Some((raw, pts));
