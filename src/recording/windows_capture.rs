@@ -261,7 +261,112 @@ fn free_space_bytes(path: &Path) -> Result<u64, String> {
     Ok(available)
 }
 
+/// Align small timing variations to the next 60 FPS presentation time.
+/// Use an absolute grid so rounding never accumulates. A late frame outside
+/// the jitter window keeps its actual time, including after a long stall.
+fn capture_time(
+    timeline: &super::timeline::PauseTimeline,
+    origin: i64,
+    previous: Option<(i64, i64)>,
+    raw: i64,
+    now: i64,
+    fps: u32,
+) -> Option<i64> {
+    let mapped = timeline.video_timestamp(origin, raw)?;
+    let Some((last_raw, last_video)) = previous else {
+        return Some(mapped);
+    };
+    if raw <= last_raw {
+        return None;
+    }
+    // The session validates 1..=120 FPS before starting WGC.
+    let period = 10_000_000 / i64::from(fps);
+    if fps != 60 {
+        return Some(mapped);
+    }
+    let elapsed = i128::from(last_video.saturating_sub(origin));
+    let rate = i128::from(fps);
+    let slot = (elapsed * rate + 5_000_000) / 10_000_000 + 1;
+    let next = i128::from(origin) + slot * 10_000_000 / rate;
+    let next = i64::try_from(next).unwrap_or(i64::MAX);
+    if raw.saturating_sub(now) <= period {
+        // Allow at most a quarter frame (4.17 ms) in either direction.
+        return Some(if mapped.abs_diff(next) <= (period / 4) as u64 {
+            next
+        } else {
+            mapped
+        });
+    }
+    // Some compositors predict more than one frame into the future. Keep
+    // presentation between arrival and one period ahead. Both raw and
+    // delivery must be outside pauses on the same timeline snapshot.
+    let delivery = timeline.video_timestamp(origin, now)?;
+    Some(mapped.min(next.clamp(delivery, delivery.saturating_add(period))))
+}
+
+#[cfg(test)]
+mod capture_time_tests {
+    use super::super::timeline::PauseTimeline;
+    use super::capture_time;
+
+    #[test]
+    fn off_grid_and_late_timestamps_are_preserved() {
+        let t = PauseTimeline::default();
+        let last = Some((100, 100));
+        assert_eq!(capture_time(&t, 100, last, 200, 300, 60), Some(200));
+        assert_eq!(capture_time(&t, 100, last, 200, 150, 60), Some(200));
+        assert_eq!(capture_time(&t, 100, last, 100, 150, 60), None);
+    }
+
+    #[test]
+    fn predicted_frames_stay_within_one_period_of_delivery() {
+        let t = PauseTimeline::default();
+        let mut last = Some((0, 0));
+        for i in 1..=600 {
+            let now = i * 10_000_000 / 60 - 50_000;
+            let raw = now + 310_000;
+            let pts = capture_time(&t, 0, last, raw, now, 60).unwrap();
+            assert_eq!(pts, i * 10_000_000 / 60);
+            last = Some((raw, pts));
+        }
+        // No catch-up burst after an idle gap.
+        let pts = capture_time(&t, 0, last, 130_310_000, 130_000_000, 60);
+        assert_eq!(pts, Some(130_000_000));
+    }
+
+    #[test]
+    fn steady_motion_absorbs_small_phase_errors_without_drift() {
+        let t = PauseTimeline::default();
+        let mut last = Some((0, 0));
+        for i in 1..=600 {
+            let target = i * 10_000_000 / 60;
+            let raw = target + if i % 2 == 0 { 35_000 } else { -35_000 };
+            let pts = capture_time(&t, 0, last, raw, raw, 60).unwrap();
+            assert_eq!(pts, target);
+            last = Some((raw, pts));
+        }
+        let late = 100_300_000;
+        assert_eq!(capture_time(&t, 0, last, late, late, 60), Some(late));
+        let raw = 100_320_000;
+        assert_eq!(capture_time(&t, 0, last, raw, raw, 30), Some(raw));
+    }
+
+    #[test]
+    fn predictions_cannot_cross_a_pause() {
+        let mut t = PauseTimeline::default();
+        t.toggle_at(1_000_000).unwrap();
+        t.toggle_at(2_000_000).unwrap();
+        let last = Some((700_000, 700_000));
+        assert_eq!(capture_time(&t, 0, last, 1_200_000, 900_000, 60), None);
+        assert_eq!(capture_time(&t, 0, last, 2_100_000, 1_800_000, 60), None);
+        let pts = capture_time(&t, 0, last, 2_500_000, 2_200_000, 60);
+        assert_eq!(pts, Some(1_200_000));
+    }
+}
+
 struct MonitorRecording {
+    // Raw WGC and mapped video times of the last submitted capture.
+    previous: Option<(i64, i64)>,
     writer: Option<SerializedWriter>,
     gpu: Option<GpuConverter>,
     origin_hns: Option<i64>,
@@ -405,6 +510,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             path,
             fps,
             geometry,
+            previous: None,
             capture_frames: 0,
             scratch: Vec::new(),
         })
@@ -422,11 +528,15 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
         if timestamp < 0 {
             return Err(std::io::Error::other("Capture timestamp cannot be negative").into());
         }
-        let Some(mapped_timestamp) = self
-            .control
-            .snapshot()
-            .video_timestamp(self.origin_hns.unwrap_or(timestamp), timestamp)
-        else {
+        let now = self.clock.now_hns().map_err(std::io::Error::other)?;
+        let Some(mapped_timestamp) = capture_time(
+            &self.control.snapshot(),
+            self.origin_hns.unwrap_or(timestamp),
+            self.previous,
+            timestamp,
+            now,
+            self.fps,
+        ) else {
             return Ok(());
         };
         let (width, height) = (frame.width(), frame.height());
@@ -448,13 +558,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             .into());
         }
         if self.writer.is_none() {
-            if self
-                .clock
-                .now_hns()
-                .map_err(std::io::Error::other)?
-                .abs_diff(timestamp)
-                > 50_000_000
-            {
+            if now.abs_diff(timestamp) > 50_000_000 {
                 return Err(std::io::Error::other("Capture and audio clocks do not agree").into());
             }
             let bounds = geometry
@@ -489,6 +593,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                     self.gpu = Some(gpu);
                     self.writer = Some(SerializedWriter(writer));
                     self.origin_hns = Some(origin);
+                    self.previous = Some((timestamp, origin));
                     self.capture_frames += 1;
                     self.control.mark_ready();
                     return Ok(());
@@ -536,6 +641,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
                 .0
                 .write_surface_at(&surface, mapped_timestamp)
                 .map_err(std::io::Error::other)?;
+            self.previous = Some((timestamp, mapped_timestamp));
             self.capture_frames += 1;
             self.control.mark_ready();
             return Ok(());
@@ -568,6 +674,7 @@ impl GraphicsCaptureApiHandler for MonitorRecording {
             .write_bgra_at(pixels, mapped_timestamp)
             .map_err(std::io::Error::other)?;
         let _ = self.origin_hns.get_or_insert(mapped_timestamp);
+        self.previous = Some((timestamp, mapped_timestamp));
         self.capture_frames += 1;
         self.control.mark_ready();
         Ok(())
@@ -1021,6 +1128,7 @@ mod recovery_tests {
                 path: path.clone(),
                 fps: 60,
                 geometry: None,
+                previous: None,
                 capture_frames: 6,
                 scratch: Vec::new(),
             };
